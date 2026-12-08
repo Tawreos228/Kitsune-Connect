@@ -1,23 +1,21 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
-import QtQuick.Effects
 import App
+import "layouts" as Layouts
+import "pages" as Pages
 
 ApplicationWindow {
     id: win
-    width: 980
-    height: 640
+    width: 1040
+    height: 690
     minimumWidth: 880
     minimumHeight: 580
     visible: true
-    title: "Kitsune"
+    title: "Kitsune Connect"
     color: Theme.bg
 
-    // активная страница: 0 Dashboard · 1 Locations · 2 Settings · 3 Account
     property int currentIndex: 0
-    property bool serverMenuOpen: false
-    onCurrentIndexChanged: serverMenuOpen = false
 
     // закрытие окна -> уходим в трей (UI выгружается), движок продолжает работать
     onClosing: function(close) {
@@ -360,7 +358,7 @@ ApplicationWindow {
     }
     property string _cfgKey: "" + portMixed + setSniff + setMux + muxProto + setFakeIp
         + dnsRemote + dnsDirect + rtLan + rtRegionDirect + rtAdblock + rtProxyAll
-        + rtFinal + JSON.stringify(routeRules) + tunStack + setStrictRoute + mtu + setLan
+        + rtFinal + JSON.stringify(routeRules) + tunStack + setStrictRoute + mtu + setLan + setAutoFailover
     on_CfgKeyChanged: syncConfig()
     Component.onCompleted: {
         syncConfig()
@@ -369,16 +367,16 @@ ApplicationWindow {
             backend.checkAppUpdate()
             backend.scanApps()
             setAutostart = backend.isAutostartEnabled()   // синк UI-тумблера с реальным состоянием реестра
-            backend.setReconnectEnabled(setReconnect)     // прокинуть начальное значение watchdog'а
-            backend.setKillSwitchEnabled(setKill)         // прокинуть начальное значение kill-switch
-            backend.setSubRefreshInterval(subRefreshInterval)   // порядок важен: сначала интервал
-            backend.setSubAutoRefresh(setSubAutoRefresh)        // потом включение — стартанёт timer/QTimer.singleShot уже в startup()
             // Первый запуск — открываем мастер настройки. КРИТИЧНО: проверка firstRunDone должна
             // быть ВНУТРИ Qt.callLater. Component.onCompleted срабатывает синхронно во время
             // engine.load() — РАНЬШЕ чем AppController вызовет importSettings() и установит
             // firstRunDone из persisted snapshot. Если проверять снаружи, флаг всегда false на
             // момент scheduling, и мастер открывается на каждом запуске вечно.
             Qt.callLater(function() {
+                backend.setReconnectEnabled(setReconnect)
+                backend.setKillSwitchEnabled(setKill)
+                backend.setSubRefreshInterval(subRefreshInterval)
+                backend.setSubAutoRefresh(setSubAutoRefresh)
                 if (!firstRunDone) { wizardStep = 0; wizardOpen = true }
             })
             backend.setLang(T.lang)                       // i18n: язык Backend-notify
@@ -393,13 +391,18 @@ ApplicationWindow {
 
     // редактор профиля сервера
     property bool serverEditorOpen: false
-    property int epIndex: -1               // -1 — новый сервер
+    property string epServerId: ""
+    readonly property int epIndex: serverIndex(epServerId)
     property string epName: ""
     property string epProtocol: "vless"
     property string epAddress: ""
     property string epPort: "443"
     property string epUuid: ""
+    property string epEncryption: ""
     property string epPassword: ""
+    property string epUsername: ""
+    property string epSocksVersion: "5"
+    property bool epQuic: false
     property string epMethod: "aes-256-gcm"
     property bool epTls: true
     property string epSni: ""
@@ -418,27 +421,37 @@ ApplicationWindow {
     property string epAllowedIps: "0.0.0.0/0"
     property string epWgMtu: "1420"
     property string epPsk: ""
-    readonly property var protoList: ["vless", "vmess", "trojan", "shadowsocks", "wireguard"]
+    readonly property var protoList: ["vless", "vmess", "trojan", "shadowsocks", "wireguard", "hysteria2", "tuic", "anytls", "naive", "socks", "http", "ikev2"]
     readonly property var ssMethods: ["aes-256-gcm", "chacha20-ietf-poly1305", "2022-blake3-aes-256-gcm"]
-    readonly property var transports: ["tcp", "ws", "grpc", "xhttp"]
+    readonly property var transports: ["tcp", "ws", "grpc", "httpupgrade", "xhttp"]
 
     function openServerEditor(index) {
-        epIndex = index
+        var s = backend.servers[index]
+        if (index >= 0 && !s) return
+        if (s && (s.nativeOptions || s.protocol === "masque" || s.externalOptions)) {
+            toast.show(T.s("modal.srv.native_edit"), "info")
+            return
+        }
+        epServerId = s ? s.id : ""
         if (index < 0) {
             epName = ""; epProtocol = "vless"; epAddress = ""; epPort = "443"
-            epUuid = ""; epPassword = ""; epMethod = "aes-256-gcm"
+            epUuid = ""; epEncryption = ""; epPassword = ""; epMethod = "aes-256-gcm"
+            epUsername = ""; epSocksVersion = "5"; epQuic = false
             epTls = true; epSni = ""; epReality = false; epPbk = ""; epSid = ""
             epTransport = "tcp"; epPath = ""; epHost = ""; epServiceName = ""
             epWgKey = ""; epFlow = ""
             epPeerKey = ""; epLocalAddr = "172.16.0.2/32"; epAllowedIps = "0.0.0.0/0"; epWgMtu = "1420"; epPsk = ""
         } else {
-            var s = backend.servers[index] || ({})
             epName = s.name || s.country || ""
             epProtocol = s.protocol || "vless"
             epAddress = s.address || ""
             epPort = s.port ? String(s.port) : "443"
             epUuid = s.uuid || ""
+            epEncryption = s.encryption || ""
             epPassword = s.password || ""
+            epUsername = s.username || ""
+            epSocksVersion = s.socksVersion || "5"
+            epQuic = s.quic || false
             epMethod = s.method || "aes-256-gcm"
             epTls = (s.tls !== undefined ? s.tls : true)
             epSni = s.sni || ""
@@ -462,15 +475,18 @@ ApplicationWindow {
     function saveServer() {
         if (epAddress.length === 0) return
         var d = {
-            name: epName, protocol: epProtocol, address: epAddress, port: epPort,
-            uuid: epUuid, password: epPassword, method: epMethod, tls: epTls,
+            name: epName, protocol: epProtocol, address: epAddress, port: epProtocol === "ikev2" ? 500 : epPort,
+            uuid: epUuid, encryption: epEncryption, username: epUsername, password: epPassword, method: epMethod,
+            tls: ["hysteria2", "tuic", "anytls", "naive"].indexOf(epProtocol) >= 0 || epTls,
+            socksVersion: epSocksVersion, quic: epQuic,
             sni: epSni, reality: epReality, pbk: epPbk, sid: epSid,
             transport: epTransport, path: epPath, host: epHost,
             serviceName: epServiceName, wgKey: epWgKey, flow: epFlow,
             peerKey: epPeerKey, localAddr: epLocalAddr, allowedIps: epAllowedIps,
             mtu: epWgMtu, psk: epPsk
         }
-        if (epIndex < 0) backend.addServer(d)
+        if (epServerId === "") backend.addServer(d)
+        else if (epIndex < 0) return
         else backend.updateServer(epIndex, d)
         serverEditorOpen = false
     }
@@ -495,10 +511,11 @@ ApplicationWindow {
 
     // контекстное меню сервера
     property bool ctxOpen: false
-    property int ctxIndex: -1
+    property string ctxServerId: ""
+    readonly property int ctxIndex: serverIndex(ctxServerId)
     property real ctxX: 0
     property real ctxY: 0
-    function openServerCtx(index, x, y) { ctxIndex = index; ctxX = x; ctxY = y; ctxOpen = true }
+    function openServerCtx(serverId, x, y) { ctxServerId = serverId; ctxX = x; ctxY = y; ctxOpen = true }
     function ctxName() { var s = backend.servers[ctxIndex]; return s ? (s.country + " · " + s.city) : "" }
 
     readonly property var navModel: [
@@ -507,17 +524,15 @@ ApplicationWindow {
         { icon: icoRouting,   key: "nav.routing" },
         { icon: icoSettings,  key: "nav.settings" }
     ]
-    function pingFor(name) {
+    function serverIndex(serverId) {
         var s = backend.servers
         for (var i = 0; i < s.length; i++)
-            if (s[i].country + " · " + s[i].city === name) return s[i].ping
-        return 0
+            if (s[i].id === serverId) return i
+        return -1
     }
-    function codeFor(name) {
-        var s = backend.servers
-        for (var i = 0; i < s.length; i++)
-            if (s[i].country + " · " + s[i].city === name) return s[i].code
-        return "··"
+    function pingFor(serverId) {
+        var i = serverIndex(serverId)
+        return i >= 0 ? backend.servers[i].ping : 0
     }
     function fmtTraffic(mb) {
         return mb >= 1024 ? (mb / 1024).toFixed(2) + T.s("units.gb") : mb.toFixed(1) + T.s("units.mb")
@@ -546,22 +561,6 @@ ApplicationWindow {
                 toast.show(Theme.scheme === "kitsune" ? T.s("misc.bigfox") : T.s("misc.normalth"), "info")
             }
         }
-    }
-
-    // заглушка для разделов в разработке (объявлена до использования)
-    component Placeholder: ColumnLayout {
-        property bool active: false
-        property string glyph: ""
-        property string caption: ""
-        anchors.fill: parent
-        opacity: active ? 1 : 0
-        visible: opacity > 0.01
-        Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-        Item { Layout.fillHeight: true }
-        Text { Layout.alignment: Qt.AlignHCenter; text: glyph; font.family: Theme.iconFamily; font.pixelSize: 44; color: Theme.textMuted }
-        Text { Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 12; text: caption; color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 18; font.weight: Font.Medium }
-        Text { Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 2; text: T.s("misc.soon"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 13 }
-        Item { Layout.fillHeight: true }
     }
 
     // метка поля формы (мелкий капс)
@@ -598,1867 +597,40 @@ ApplicationWindow {
         anchors.fill: parent
         spacing: 0
 
-        // ============================ SIDEBAR ============================
-        Rectangle {
+        Layouts.Sidebar {
             Layout.fillHeight: true
-            Layout.preferredWidth: 224
-            color: Theme.sidebar
-
-            Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.stroke }
-
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 14
-                spacing: 4
-
-                // шапка
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.margins: 8
-                    Layout.bottomMargin: 18
-                    spacing: 10
-                    Image {
-                        width: 32; height: 32
-                        sourceSize.width: 64; sourceSize.height: 64
-                        source: Qt.resolvedUrl("../../assets/icon.png")
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                        TapHandler { onTapped: win.onLogoTap() }
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    }
-                    Text { text: "Kitsune"; color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 17; font.weight: Font.DemiBold }
-                }
-
-                // навигация с плавно скользящим выделением
-                Item {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: navColumn.implicitHeight
-
-                    Rectangle {
-                        id: highlight
-                        width: parent.width
-                        height: 44
-                        radius: 11
-                        color: Theme.accentSoft
-                        y: win.currentIndex * 48
-                        Behavior on y { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                    }
-
-                    Column {
-                        id: navColumn
-                        width: parent.width
-                        spacing: 4
-                        Repeater {
-                            model: win.navModel
-                            delegate: Item {
-                                id: navItem
-                                required property int index
-                                required property var modelData
-                                width: navColumn.width
-                                height: 44
-                                readonly property bool active: win.currentIndex === index
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 14
-                                    anchors.rightMargin: 14
-                                    spacing: 13
-                                    Text {
-                                        text: navItem.modelData.icon
-                                        font.family: Theme.iconFamily
-                                        font.pixelSize: 17
-                                        color: navItem.active ? Theme.accent : Theme.textSub
-                                        Behavior on color { ColorAnimation { duration: Theme.durBase } }
-                                    }
-                                    Text {
-                                        text: T.s(navItem.modelData.key)
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: 14
-                                        font.weight: navItem.active ? Font.DemiBold : Font.Normal
-                                        color: navItem.active ? Theme.accent : Theme.text
-                                        Behavior on color { ColorAnimation { duration: Theme.durBase } }
-                                    }
-                                    Item { Layout.fillWidth: true }
-                                    // Индикатор обновлений (видна только на Settings).
-                                    // Сама точка + пульсирующее «эхо» вокруг неё — мягко зовёт юзера зайти.
-                                    Item {
-                                        id: updDot
-                                        readonly property bool hasUpdate: navItem.modelData.key === "nav.settings"
-                                            && (backend.coreUpdateAvailable || backend.appUpdateAvailable)
-                                        width: 14; height: 14
-                                        Layout.alignment: Qt.AlignVCenter
-                                        Layout.rightMargin: 2
-                                        opacity: hasUpdate ? 1 : 0
-                                        Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-                                        // расходящаяся волна
-                                        Rectangle {
-                                            anchors.centerIn: parent
-                                            width: 7 * pulse; height: 7 * pulse; radius: width / 2
-                                            color: "transparent"
-                                            border.color: Theme.accent
-                                            border.width: 1
-                                            opacity: Math.max(0, 1.4 - pulse * 0.7)
-                                            property real pulse: 1
-                                            SequentialAnimation on pulse {
-                                                running: updDot.hasUpdate
-                                                loops: Animation.Infinite
-                                                NumberAnimation { from: 1; to: 2.4; duration: 1300; easing.type: Easing.OutQuad }
-                                                PauseAnimation { duration: 200 }
-                                            }
-                                        }
-                                        // ядро-точка
-                                        Rectangle {
-                                            anchors.centerIn: parent
-                                            width: 7; height: 7; radius: 3.5
-                                            color: Theme.accent
-                                        }
-                                    }
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: win.currentIndex = navItem.index
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Item { Layout.fillHeight: true }
-
-                // статус-строка внизу
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.margins: 10
-                    spacing: 9
-                    Rectangle {
-                        width: 9; height: 9; radius: 4.5
-                        color: backend.status === "connected" ? Theme.green
-                             : backend.status === "connecting" ? Theme.amber : Theme.textMuted
-                        Behavior on color { ColorAnimation { duration: Theme.durBase } }
-                    }
-                    Text {
-                        text: backend.status === "connected" ? T.s("statusbar.active")
-                            : backend.status === "connecting" ? T.s("statusbar.connecting")
-                            : T.s("statusbar.offline")
-                        color: Theme.textSub
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 12
-                    }
-                }
-            }
+            Layout.preferredWidth: implicitWidth
+            compact: win.width < 940
+            shell: win
         }
 
-        // ============================ CONTENT ============================
         Item {
             id: content
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
 
-            // --- страница: Dashboard ---
-            ColumnLayout {
+            StackLayout {
+                id: pages
                 anchors.fill: parent
                 anchors.margins: Theme.pad
-                spacing: 0
-                opacity: win.currentIndex === 0 ? 1 : 0
-                visible: opacity > 0.01
-                Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
+                currentIndex: win.currentIndex
+                onCurrentIndexChanged: pageEntrance.restart()
 
-                // верхняя панель: режим (слева) + выбор сервера и пинг (справа)
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-
-                    ModeSwitch {}
-
-                    Item { Layout.fillWidth: true }
-
-                    Rectangle {
-                        id: pill
-                        width: 300; height: 44
-                        radius: 12
-                        color: pillHover.hovered ? Theme.surfaceAlt : Theme.surface
-                        border.width: 1
-                        border.color: win.serverMenuOpen ? Qt.rgba(0.04, 0.52, 1.0, 0.55) : Theme.stroke
-                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                        Behavior on border.color { ColorAnimation { duration: Theme.durBase } }
-                        layer.enabled: true
-                        layer.effect: MultiEffect {
-                            shadowEnabled: true
-                            shadowColor: Theme.shadow
-                            shadowBlur: 0.7
-                            shadowVerticalOffset: 4
-                        }
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 13
-                            anchors.rightMargin: 13
-                            spacing: 11
-                            Rectangle {
-                                width: 28; height: 20; radius: 5
-                                gradient: Gradient {
-                                    GradientStop { position: 0.0; color: Qt.lighter(Theme.accent, 1.25) }
-                                    GradientStop { position: 1.0; color: Theme.accent }
-                                }
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: win.codeFor(backend.server)
-                                    color: "white"; font.family: Theme.fontFamily; font.pixelSize: 10; font.weight: Font.Bold
-                                }
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: backend.server
-                                color: Theme.text
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 13
-                                font.weight: Font.Medium
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                text: (backend.status === "connected" ? backend.ping : win.pingFor(backend.server)) + " ms"
-                                color: Theme.textMuted
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 12
-                            }
-                            Text {
-                                text: win.icoChevron
-                                font.family: Theme.iconFamily
-                                font.pixelSize: 12
-                                color: Theme.textMuted
-                                rotation: win.serverMenuOpen ? 180 : 0
-                                Behavior on rotation { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                            }
-                        }
-                        HoverHandler { id: pillHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: win.serverMenuOpen = !win.serverMenuOpen }
-                    }
-
-                    IconButton {
-                        glyph: win.icoPing
-                        spinning: backend.pinging
-                        diameter: 44
-                        onClicked: backend.pingAll()
-                    }
+                NumberAnimation {
+                    id: pageEntrance
+                    target: pages
+                    property: "opacity"
+                    from: 0.6
+                    to: 1
+                    duration: Theme.durBase
+                    easing.type: Easing.OutCubic
                 }
 
-                Item { Layout.fillHeight: true; Layout.preferredHeight: 1 }
-
-                ConnectButton { Layout.alignment: Qt.AlignHCenter }
-
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 18
-                    text: "Kitsune Connect"
-                    color: Theme.text
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 24
-                    font.weight: Font.DemiBold
-                }
-                Text {
-                    id: ipLine
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 4
-                    text: backend.status === "connected" ? T.s("loc.myip") + backend.exitIp : T.s("loc.unsecured")
-                    color: backend.status === "connected" && ipMouse.containsMouse ? Theme.text : Theme.textSub
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 13
-                    font.underline: backend.status === "connected" && ipMouse.containsMouse
-                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                    MouseArea {
-                        id: ipMouse
-                        anchors.fill: parent
-                        enabled: backend.status === "connected"
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: backend.copyToClipboard(backend.exitIp)
-                    }
-                }
-
-                // ── sanity-check «реально под VPN?» ─────────────────────────────────
-                // Один компактный блок ниже Мой IP: до клика — серая ссылка-кнопка,
-                // во время запроса — крутящийся индикатор, после — цветной итог + детали.
-                Item {
-                    id: verifyBlock
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 6
-                    implicitWidth: verifyRow.implicitWidth + 24
-                    implicitHeight: 28
-
-                    readonly property color outColor:
-                        backend.verifyStatus === "match"    ? Theme.green
-                      : backend.verifyStatus === "mismatch" ? Theme.amber
-                      : backend.verifyStatus === "off"      ? Theme.red
-                      : backend.verifyStatus === "error"    ? Theme.red
-                      :                                       Theme.textSub
-
-                    readonly property string statusLabel:
-                        backend.verifyStatus === "checking" ? T.s("vrf.checking")
-                      : backend.verifyStatus === "match"    ? T.s("vrf.match")
-                      : backend.verifyStatus === "mismatch" ? T.s("vrf.mismatch")
-                      : backend.verifyStatus === "off"      ? T.s("vrf.off")
-                      : backend.verifyStatus === "error"    ? T.s("vrf.error")
-                      :                                       T.s("vrf.idle")
-
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 14
-                        color: backend.verifyStatus === "idle"
-                            ? (verifyHover.hovered ? Theme.surfaceAlt : "transparent")
-                            : Qt.rgba(verifyBlock.outColor.r, verifyBlock.outColor.g, verifyBlock.outColor.b, 0.12)
-                        border.width: backend.verifyStatus === "idle" ? 0 : 1
-                        border.color: verifyBlock.outColor
-                        Behavior on color { ColorAnimation { duration: Theme.durBase } }
-                    }
-
-                    RowLayout {
-                        id: verifyRow
-                        anchors.centerIn: parent
-                        spacing: 6
-
-                        // dot / spinner
-                        Item {
-                            implicitWidth: 10; implicitHeight: 10
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 8; height: 8; radius: 4
-                                color: verifyBlock.outColor
-                                visible: backend.verifyStatus !== "checking"
-                            }
-                            // мини-спиннер для checking
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 10; height: 10; radius: 5
-                                color: "transparent"
-                                border.color: Theme.textSub; border.width: 1.5
-                                visible: backend.verifyStatus === "checking"
-                                Rectangle {
-                                    width: 4; height: 1.5
-                                    color: Theme.accent
-                                    x: 5; y: 4
-                                }
-                                RotationAnimation on rotation {
-                                    running: backend.verifyStatus === "checking"
-                                    from: 0; to: 360
-                                    duration: 900; loops: Animation.Infinite
-                                }
-                            }
-                        }
-
-                        Text {
-                            text: verifyBlock.statusLabel
-                            color: backend.verifyStatus === "idle" ? Theme.textSub : verifyBlock.outColor
-                            font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.DemiBold
-                        }
-                        // детали справа от ярлыка — после успешного запроса
-                        Text {
-                            visible: backend.verifyStatus !== "idle" && backend.verifyStatus !== "checking" && backend.verifyIp
-                            text: " · " + backend.verifyCountry +
-                                  (backend.verifyCity ? ", " + backend.verifyCity : "") +
-                                  (backend.verifyOrg ? " · " + backend.verifyOrg : "")
-                            color: Theme.textSub
-                            font.family: Theme.fontFamily; font.pixelSize: 12
-                        }
-                    }
-
-                    HoverHandler { id: verifyHover; enabled: backend.verifyStatus !== "checking"; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { enabled: backend.verifyStatus !== "checking"; onTapped: backend.verifyVpn() }
-                }
-
-                // график активности
-                Waveform {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 26
-                    Layout.leftMargin: 30
-                    Layout.rightMargin: 30
-                }
-
-                // скорости
-                RowLayout {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 6
-                    spacing: 44
-                    Row {
-                        spacing: 7
-                        visible: backend.status === "connected"
-                        Text { text: win.icoClock; font.family: Theme.iconFamily; font.pixelSize: 14; color: Theme.textMuted; anchors.verticalCenter: parent.verticalCenter }
-                        Text { text: win.fmtTime(backend.elapsed); color: Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 15; font.weight: Font.Medium; anchors.verticalCenter: parent.verticalCenter }
-                    }
-                    Row {
-                        spacing: 7
-                        // download-стрелка цвета teal — совпадает с цветом download-линии графика выше
-                        Text { text: win.icoDown; font.family: Theme.iconFamily; font.pixelSize: 14; color: Theme.teal; anchors.verticalCenter: parent.verticalCenter }
-                        Text {
-                            text: backend.status === "connected" ? win.fmtTraffic(backend.down) : "—"
-                            color: Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 15; font.weight: Font.Medium
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-                    Row {
-                        spacing: 7
-                        // upload-стрелка цвета accent — совпадает с цветом upload-линии графика
-                        Text { text: win.icoUp; font.family: Theme.iconFamily; font.pixelSize: 14; color: Theme.accent; anchors.verticalCenter: parent.verticalCenter }
-                        Text {
-                            text: backend.status === "connected" ? win.fmtTraffic(backend.up) : "—"
-                            color: Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 15; font.weight: Font.Medium
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-                }
-
-                Item { Layout.fillHeight: true; Layout.preferredHeight: 1 }
-
-                // прототип: показать всплывающую ошибку
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: T.s("misc.demoerr")
-                    color: Theme.textMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 11
-                    font.underline: errMouse.containsMouse
-                    MouseArea { id: errMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: backend.simulateError() }
-                }
-            }
-
-            // --- страница: Locations ---
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: Theme.pad
-                spacing: 14
-                opacity: win.currentIndex === 1 ? 1 : 0
-                visible: opacity > 0.01
-                Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-
-                id: locPage
-                readonly property var curGroup: backend.groups[backend.currentGroup]
-                property string searchText: ""
-                property int sortMode: 0      // 0 — как есть · 1 — по пингу
-                property bool favOnly: false
-                readonly property var filtered: {
-                    var src = backend.servers
-                    var q = (searchText || "").toLowerCase()
-                    var out = []
-                    for (var i = 0; i < src.length; i++) {
-                        var s = src[i]
-                        if (favOnly && s.fav !== true) continue
-                        if (q.length === 0 || (s.country + " " + s.city + " " + s.code).toLowerCase().indexOf(q) !== -1)
-                            out.push({ code: s.code, country: s.country, city: s.city, ping: s.ping, fav: s.fav === true, speedMbps: s.speedMbps || 0, _idx: i })
-                    }
-                    // фавориты всегда наверху — независимо от sortMode. В рамках групп
-                    // (favs / не-favs) — либо по пингу, либо в исходном порядке подписки.
-                    out.sort(function(a, b) {
-                        if (a.fav !== b.fav) return a.fav ? -1 : 1
-                        if (sortMode === 1) return a.ping - b.ping
-                        return a._idx - b._idx
-                    })
-                    return out
-                }
-
-                // заголовок + добавить подписку
-                RowLayout {
-                    Layout.fillWidth: true
-                    Text { text: T.s("page.locations"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 22; font.weight: Font.DemiBold }
-                    Item { Layout.fillWidth: true }
-                    Rectangle {
-                        width: pasteRow.implicitWidth + 26; height: 34; radius: 17
-                        color: pasteHover.hovered ? Theme.hover : "transparent"
-                        border.width: 1; border.color: Theme.stroke
-                        Row {
-                            id: pasteRow; anchors.centerIn: parent; spacing: 6
-                            Text { text: String.fromCharCode(0xE77F); font.family: Theme.iconFamily; font.pixelSize: 14; color: Theme.text; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: T.s("btn.paste"); color: Theme.text; font.pixelSize: 13; font.weight: Font.Medium; font.family: Theme.fontFamily; anchors.verticalCenter: parent.verticalCenter }
-                        }
-                        HoverHandler { id: pasteHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: backend.importFromClipboard() }
-                    }
-                    Item { width: 8 }
-                    // Импорт .conf файла (WireGuard / AmneziaWG) через системный file-picker —
-                    // альтернатива drag-and-drop'у, гарантированно работает.
-                    Rectangle {
-                        width: importConfRow.implicitWidth + 26; height: 34; radius: 17
-                        color: importConfHover.hovered ? Theme.hover : "transparent"
-                        border.width: 1; border.color: Theme.stroke
-                        Row {
-                            id: importConfRow; anchors.centerIn: parent; spacing: 6
-                            Text { text: String.fromCharCode(0xE8E5); font.family: Theme.iconFamily; font.pixelSize: 14; color: Theme.text; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: T.s("btn.import_conf"); color: Theme.text; font.pixelSize: 13; font.weight: Font.Medium; font.family: Theme.fontFamily; anchors.verticalCenter: parent.verticalCenter }
-                        }
-                        HoverHandler { id: importConfHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: backend.pickAndImportConf() }
-                    }
-                    Item { width: 8 }
-                    Rectangle {
-                        width: addSubRow.implicitWidth + 26; height: 34; radius: 17
-                        color: addSubHover.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent
-                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                        Row {
-                            id: addSubRow; anchors.centerIn: parent; spacing: 6
-                            Text { text: "+"; color: "white"; font.pixelSize: 17; font.weight: Font.Bold; font.family: Theme.fontFamily; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: T.s("btn.subscription"); color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold; font.family: Theme.fontFamily; anchors.verticalCenter: parent.verticalCenter }
-                        }
-                        HoverHandler { id: addSubHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: win.openAddSub() }
-                    }
-                }
-
-                // вкладки групп / подписок
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: 8
-                    Repeater {
-                        model: backend.groups
-                        delegate: Rectangle {
-                            id: gchip
-                            required property int index
-                            required property var modelData
-                            readonly property bool active: backend.currentGroup === index
-                            height: 34; radius: 17
-                            width: gchipRow.implicitWidth + 24
-                            color: gchip.active ? Theme.accent : Theme.surface
-                            border.width: 1; border.color: gchip.active ? Theme.accent : Theme.stroke
-                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                            Row {
-                                id: gchipRow; anchors.centerIn: parent; spacing: 8
-                                Text { text: gchip.modelData.name; color: gchip.active ? "white" : Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.Medium; anchors.verticalCenter: parent.verticalCenter }
-                                Rectangle {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: cnt.width + 12; height: 18; radius: 9
-                                    color: gchip.active ? Qt.rgba(1, 1, 1, 0.25) : Theme.surfaceAlt
-                                    Text { id: cnt; anchors.centerIn: parent; text: gchip.modelData.servers.length; color: gchip.active ? "white" : Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold }
-                                }
-                            }
-                            TapHandler { onTapped: backend.setCurrentGroup(gchip.index) }
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        }
-                    }
-                }
-
-                // инфо о подписке
-                Rectangle {
-                    id: subInfo
-                    Layout.fillWidth: true
-                    readonly property var g: backend.groups[backend.currentGroup] || ({})
-                    visible: subInfo.g.type === "subscription"
-                    radius: Theme.radius
-                    color: Theme.surface
-                    border.width: 1; border.color: Theme.stroke
-                    implicitHeight: 58
-                    RowLayout {
-                        anchors.fill: parent; anchors.leftMargin: 16; anchors.rightMargin: 12; spacing: 10
-                        Text { text: win.icoLink; font.family: Theme.iconFamily; font.pixelSize: 16; color: Theme.textSub; Layout.alignment: Qt.AlignVCenter }
-                        ColumnLayout {
-                            Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; spacing: 1
-                            Text { text: subInfo.g.url || ""; color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 12; elide: Text.ElideMiddle; Layout.fillWidth: true }
-                            Text { text: T.s("loc.updated") + (subInfo.g.updated || "—"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11 }
-                        }
-                        // если сервер прислал свой Profile-Update-Interval — показываем badge и
-                        // прячем пользовательский тоггл «Авто»: серверный интервал перебивает выбор.
-                        Rectangle {
-                            visible: (subInfo.g.profileUpdateInterval || 0) > 0
-                            Layout.alignment: Qt.AlignVCenter
-                            implicitHeight: 24
-                            implicitWidth: subAutoLabel.implicitWidth + 16
-                            radius: 12
-                            color: Theme.accentSoft
-                            border.width: 1; border.color: Theme.accent
-                            Text {
-                                id: subAutoLabel
-                                anchors.centerIn: parent
-                                text: T.s("loc.subauto") + " " + (subInfo.g.profileUpdateInterval || 0) + T.s("misc.shorth")
-                                color: Theme.accent
-                                font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold
-                            }
-                            HoverHandler { id: ttHover; cursorShape: Qt.PointingHandCursor }
-                            ToolTip.visible: ttHover.hovered
-                            ToolTip.text: T.s("loc.subauto.tt")
-                        }
-                        Text {
-                            visible: !((subInfo.g.profileUpdateInterval || 0) > 0)
-                            text: T.s("btn.auto"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11
-                            Layout.alignment: Qt.AlignVCenter
-                        }
-                        Toggle {
-                            visible: !((subInfo.g.profileUpdateInterval || 0) > 0)
-                            Layout.alignment: Qt.AlignVCenter
-                            implicitWidth: 40; implicitHeight: 24
-                            checked: subInfo.g.auto || false
-                            onToggled: function(value) { backend.setGroupAuto(backend.currentGroup, value) }
-                        }
-                        IconButton { Layout.alignment: Qt.AlignVCenter; glyph: win.icoReconnect; diameter: 34; onClicked: backend.updateGroup(backend.currentGroup) }
-                        IconButton { Layout.alignment: Qt.AlignVCenter; glyph: String.fromCharCode(0xE74D); diameter: 34; onClicked: win.askConfirm(T.s("confirm.delsub") + (subInfo.g.name || "") + T.s("confirm.tail"), function() { backend.removeGroup(backend.currentGroup) }) }
-                    }
-                }
-
-                // панель: поиск / сортировка / авто-выбор
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: 36; radius: 10
-                        color: Theme.surface
-                        border.width: 1
-                        border.color: searchTf.activeFocus ? Qt.rgba(0.04, 0.52, 1.0, 0.6) : Theme.stroke
-                        Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
-                        RowLayout {
-                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 10; spacing: 8
-                            Text { text: String.fromCharCode(0xE721); font.family: Theme.iconFamily; font.pixelSize: 14; color: Theme.textMuted; Layout.alignment: Qt.AlignVCenter }
-                            TextField {
-                                id: searchTf
-                                Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter
-                                placeholderText: T.s("loc.searchph")
-                                placeholderTextColor: Theme.textMuted
-                                color: Theme.text
-                                font.family: Theme.fontFamily; font.pixelSize: 13
-                                background: null
-                                selectByMouse: true
-                                onTextChanged: locPage.searchText = text
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        id: sortBtn
-                        readonly property bool on: locPage.sortMode === 1
-                        width: sortRow.implicitWidth + 24; height: 36; radius: 10
-                        color: sortBtn.on ? Theme.accentSoft : Theme.surface
-                        border.width: 1; border.color: sortBtn.on ? Qt.rgba(0.04, 0.52, 1.0, 0.4) : Theme.stroke
-                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                        Row {
-                            id: sortRow; anchors.centerIn: parent; spacing: 6
-                            Text { text: String.fromCharCode(0xE74A); font.family: Theme.iconFamily; font.pixelSize: 13; color: sortBtn.on ? Theme.accent : Theme.textSub; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: T.s("btn.ping"); color: sortBtn.on ? Theme.accent : Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.Medium; anchors.verticalCenter: parent.verticalCenter }
-                        }
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: locPage.sortMode = (locPage.sortMode === 1 ? 0 : 1) }
-                    }
-
-                    // кнопка замера скорости всех серверов в группе
-                    Rectangle {
-                        id: speedBtn
-                        readonly property bool active: backend.speedtestRunning
-                        // плавно интерполируем live-значение → большой бойкий гейдж в UI
-                        property real displayMbps: backend.speedtestLiveMbps
-                        Behavior on displayMbps { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-
-                        implicitWidth: active ? 360 : (speedDefaultRow.implicitWidth + 24)
-                        Behavior on implicitWidth { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                        height: 36; radius: 10
-                        color: active ? Theme.surfaceAlt : Theme.surface
-                        border.width: 1
-                        border.color: active ? Theme.accent : Theme.stroke
-                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-
-                        // прогресс-заливка (сколько серверов уже сделано)
-                        Rectangle {
-                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                            anchors.margins: 1
-                            width: (parent.width - 2) * backend.speedtestProgress
-                            radius: parent.radius - 1
-                            color: Theme.accent
-                            opacity: speedBtn.active ? 0.16 : 0
-                            Behavior on width { NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
-                            Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-                        }
-                        // idle-состояние
-                        Row {
-                            id: speedDefaultRow
-                            visible: !speedBtn.active
-                            anchors.centerIn: parent; spacing: 6
-                            Text { text: String.fromCharCode(0xEC4A); font.family: Theme.iconFamily; font.pixelSize: 14; color: Theme.textSub; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: T.s("btn.measure"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.Medium; anchors.verticalCenter: parent.verticalCenter }
-                        }
-                        // running-состояние: большая live-цифра слева + контекст справа
-                        RowLayout {
-                            visible: speedBtn.active
-                            anchors.fill: parent
-                            anchors.leftMargin: 14
-                            anchors.rightMargin: 12
-                            spacing: 10
-                            Row {
-                                spacing: 3
-                                Layout.alignment: Qt.AlignVCenter
-                                Text {
-                                    text: speedBtn.displayMbps.toFixed(1)
-                                    color: Theme.accent
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 22
-                                    font.weight: Font.Bold
-                                    anchors.verticalCenter: parent.verticalCenter
-                                }
-                                Text {
-                                    text: " MB/s"
-                                    color: Theme.textSub
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    anchors.verticalCenterOffset: 4
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                            Text {
-                                text: backend.speedtestDone + "/" + backend.speedtestTotal
-                                color: Theme.text
-                                font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.DemiBold
-                                Layout.alignment: Qt.AlignVCenter
-                            }
-                            Text {
-                                text: backend.speedtestCurrent || "…"
-                                color: Theme.textSub
-                                font.family: Theme.fontFamily; font.pixelSize: 11
-                                Layout.alignment: Qt.AlignVCenter
-                                Layout.preferredWidth: 110
-                                elide: Text.ElideRight
-                            }
-                            Text {
-                                text: "✕"
-                                color: cancelSpdHover.hovered ? Theme.red : Theme.textMuted
-                                font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.Bold
-                                Layout.alignment: Qt.AlignVCenter
-                                HoverHandler { id: cancelSpdHover; cursorShape: Qt.PointingHandCursor }
-                                TapHandler { onTapped: backend.cancelSpeedtest() }
-                            }
-                        }
-                        HoverHandler { id: speedHover; enabled: !speedBtn.active; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { enabled: !speedBtn.active; onTapped: backend.speedtestAll() }
-                    }
-
-                    Rectangle {
-                        id: favBtn
-                        readonly property bool on: locPage.favOnly
-                        width: 44; height: 36; radius: 10
-                        color: favBtn.on ? Theme.accentSoft : Theme.surface
-                        border.width: 1; border.color: favBtn.on ? Qt.rgba(0.04, 0.52, 1.0, 0.4) : Theme.stroke
-                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                        Text { anchors.centerIn: parent; text: favBtn.on ? "★" : "☆"; font.pixelSize: 15; color: favBtn.on ? Theme.amber : Theme.textSub }
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: locPage.favOnly = !locPage.favOnly }
-                    }
-
-                    Rectangle {
-                        width: autoRow.implicitWidth + 24; height: 36; radius: 10
-                        color: autoHover.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent
-                        Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                        Row {
-                            id: autoRow; anchors.centerIn: parent; spacing: 6
-                            Text { text: String.fromCharCode(0xE945); font.family: Theme.iconFamily; font.pixelSize: 14; color: "white"; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: T.s("btn.auto"); color: "white"; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
-                        }
-                        HoverHandler { id: autoHover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: backend.selectBest() }
-                    }
-                }
-
-                // список серверов текущей группы
-                ListView {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    spacing: 8
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ThinScrollBar {}
-                    visible: locPage.filtered.length > 0
-                    model: locPage.filtered
-                    delegate: ServerCard {
-                        required property var modelData
-                        width: ListView.view.width
-                        code: modelData.code
-                        country: modelData.country
-                        city: modelData.city
-                        ping: modelData.ping
-                        speedMbps: modelData.speedMbps
-                        isAwg: !!(modelData.jc !== undefined || modelData.h1 !== undefined || modelData.i1 !== undefined)
-                        editable: true
-                        rowIndex: modelData._idx
-                        fav: modelData.fav
-                        onEdit: win.openServerEditor(modelData._idx)
-                        onFavToggle: backend.toggleFavorite(modelData._idx)
-                        onContext: (gx, gy) => {
-                            var c = content.mapFromItem(null, gx, gy)
-                            win.openServerCtx(modelData._idx, c.x, c.y)
-                        }
-                    }
-                }
-
-                // пустое состояние
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    visible: locPage.filtered.length === 0
-                    Item { Layout.fillHeight: true }
-                    Text { Layout.alignment: Qt.AlignHCenter; text: locPage.searchText.length > 0 ? String.fromCharCode(0xE721) : String.fromCharCode(0xE774); font.family: Theme.iconFamily; font.pixelSize: 40; color: Theme.textMuted }
-                    Text { Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 12; text: locPage.searchText.length > 0 ? T.s("loc.notfound") : T.s("loc.empty"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 16; font.weight: Font.Medium }
-                    Text {
-                        Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 4; Layout.maximumWidth: 380
-                        horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
-                        text: locPage.searchText.length > 0 ? (T.s("loc.notfoundq") + locPage.searchText + T.s("loc.notfoundtail")) : T.s("loc.emptyhint")
-                        color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 13
-                    }
-                    RowLayout {
-                        Layout.alignment: Qt.AlignHCenter; Layout.topMargin: 18
-                        visible: locPage.searchText.length === 0
-                        spacing: 10
-                        Rectangle {
-                            width: esPasteRow.implicitWidth + 26; height: 36; radius: 10
-                            color: esPasteHover.hovered ? Theme.hover : "transparent"
-                            border.width: 1; border.color: Theme.stroke
-                            Row {
-                                id: esPasteRow; anchors.centerIn: parent; spacing: 6
-                                Text { text: String.fromCharCode(0xE77F); font.family: Theme.iconFamily; font.pixelSize: 14; color: Theme.text; anchors.verticalCenter: parent.verticalCenter }
-                                Text { text: T.s("btn.paste"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
-                            }
-                            HoverHandler { id: esPasteHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: backend.importFromClipboard() }
-                        }
-                        Rectangle {
-                            width: esAddRow.implicitWidth + 26; height: 36; radius: 10
-                            color: esAddHover.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent
-                            Row {
-                                id: esAddRow; anchors.centerIn: parent; spacing: 6
-                                Text { text: "+"; color: "white"; font.pixelSize: 16; font.weight: Font.Bold; font.family: Theme.fontFamily; anchors.verticalCenter: parent.verticalCenter }
-                                Text { text: T.s("btn.server"); color: "white"; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
-                            }
-                            HoverHandler { id: esAddHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: win.openServerEditor(-1) }
-                        }
-                    }
-                    Item { Layout.fillHeight: true }
-                }
-            }
-
-            // --- страница: Settings ---
-            Flickable {
-                anchors.fill: parent
-                anchors.margins: Theme.pad
-                opacity: win.currentIndex === 3 ? 1 : 0
-                visible: opacity > 0.01
-                Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-                contentWidth: width
-                contentHeight: settingsCol.implicitHeight
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ThinScrollBar {}
-
-                ColumnLayout {
-                    id: settingsCol
-                    width: parent.width
-                    spacing: 10
-
-                    Text {
-                        text: T.s("page.settings")
-                        color: Theme.text
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 22
-                        font.weight: Font.DemiBold
-                        Layout.bottomMargin: 6
-                    }
-
-                    // баннер: настройки управляются подпиской
-                    Rectangle {
-                        Layout.fillWidth: true
-                        visible: win.managedSub.length > 0
-                        radius: Theme.radius
-                        color: Theme.accentSoft
-                        border.width: 1; border.color: Qt.rgba(0.04, 0.52, 1.0, 0.35)
-                        implicitHeight: 52
-                        RowLayout {
-                            anchors.fill: parent; anchors.leftMargin: 14; anchors.rightMargin: 12; spacing: 10
-                            Text { text: win.icoLink; font.family: Theme.iconFamily; font.pixelSize: 16; color: Theme.accent; Layout.alignment: Qt.AlignVCenter }
-                            Text { Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter; text: T.s("loc.fromsub") + win.managedSub + "»"; color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 12; wrapMode: Text.WordWrap }
-                            Rectangle {
-                                Layout.alignment: Qt.AlignVCenter
-                                width: ov.width + 24; height: 30; radius: 15
-                                color: ovHover.hovered ? Theme.hover : "transparent"
-                                border.width: 1; border.color: Theme.stroke
-                                Text { id: ov; anchors.centerIn: parent; text: T.s("btn.manual"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.Medium }
-                                HoverHandler { id: ovHover; cursorShape: Qt.PointingHandCursor }
-                                TapHandler { onTapped: win.setAutoConf = false }
-                            }
-                        }
-                    }
-
-                    // === ЯЗЫК / LANGUAGE ===
-                    Text { text: T.s("sec.language"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1 }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        radius: Theme.radius
-                        color: Theme.surface
-                        border.width: 1; border.color: Theme.stroke
-                        implicitHeight: langCol.implicitHeight
-                        ColumnLayout {
-                            id: langCol; width: parent.width; spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: String.fromCharCode(0xF2B7)   // globe-like glyph
-                                label: T.s("label.lang")
-                                sub: T.lang === "ru" ? T.s("misc.langnames") : T.s("misc.langnames.en")
-                                // язык — это имя самого языка, не переводим
-                                control: Segmented { width: 200; options: [T.s("misc.langname.ru"), T.s("misc.langname.en")]; currentIndex: T.lang === "en" ? 1 : 0; onSelected: function(index) { T.lang = (index === 1 ? "en" : "ru") } }
-                            }
-                        }
-                    }
-
-                    // === ИНТЕРФЕЙС ===
-                    Text { text: T.s("sec.interface"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1 }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        radius: Theme.radius
-                        color: Theme.surface
-                        border.width: 1
-                        border.color: Theme.stroke
-                        implicitHeight: ifaceCol.implicitHeight
-                        ColumnLayout {
-                            id: ifaceCol
-                            width: parent.width
-                            spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoTheme; label: T.s("set.theme"); sub: T.s("set.theme.sub")
-                                control: ThemeToggle {}
-                            }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoTray; label: T.s("set.tray"); sub: T.s("set.tray.sub")
-                                control: Toggle { checked: win.setTray; onToggled: function(value) { win.setTray = value } }
-                            }
-                        }
-                    }
-
-                    // === ПРИЛОЖЕНИЕ (Kitsune) — версия + автообнова ===
-                    Text { text: T.s("sec.app"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface; border.width: 1; border.color: Theme.stroke
-                        implicitHeight: appCol.implicitHeight
-                        ColumnLayout {
-                            id: appCol; width: parent.width; spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoReconnect
-                                label: "Kitsune"
-                                sub: ("v" + backend.appVersion) +
-                                     (backend.appLatest && backend.appLatest !== backend.appVersion
-                                          ? "  ·  " + T.s("misc.available") + ": v" + backend.appLatest
-                                          : "")
-                                control: Rectangle {
-                                    id: updAppCtl
-                                    visible: backend.appUpdateAvailable
-                                    // во время загрузки шире — чтобы прогресс читался
-                                    width: backend.appUpdating ? 220 : 110
-                                    Behavior on width { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                                    height: 32; radius: 9
-                                    color: backend.appUpdating ? Theme.surfaceAlt
-                                         : (updAppHover.hovered ? Theme.accentSoft : "transparent")
-                                    Behavior on color { ColorAnimation { duration: Theme.durBase } }
-                                    border.width: 1
-                                    border.color: backend.appUpdating ? Theme.stroke : Theme.accent
-
-                                    // заливка прогресса
-                                    Rectangle {
-                                        anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                        anchors.margins: 1
-                                        width: (parent.width - 2) * backend.appUpdateProgress
-                                        radius: parent.radius - 1
-                                        color: Theme.accent
-                                        opacity: backend.appUpdating ? 0.85 : 0
-                                        Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                                        Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-                                    }
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: backend.appUpdating
-                                            ? Math.round(backend.appUpdateProgress * 100) + "%"
-                                            : T.s("sub.update")
-                                        color: backend.appUpdating
-                                            ? (backend.appUpdateProgress > 0.5 ? "white" : Theme.text)
-                                            : Theme.accent
-                                        font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold
-                                    }
-                                    HoverHandler { id: updAppHover; enabled: !backend.appUpdating; cursorShape: Qt.PointingHandCursor }
-                                    TapHandler { enabled: !backend.appUpdating; onTapped: backend.updateApp() }
-                                }
-                            }
-                        }
-                    }
-
-                    // === СООБЩЕСТВО (Telegram + GitHub) ===
-                    Text { text: T.s("sec.community"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface; border.width: 1; border.color: Theme.stroke
-                        implicitHeight: communityCol.implicitHeight
-                        ColumnLayout {
-                            id: communityCol; width: parent.width; spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: String.fromCharCode(0xE8BD)        // ChatBubble — Telegram
-                                label: T.s("set.tg")
-                                sub: T.s("set.tg.sub")
-                                control: Rectangle {
-                                    width: 110; height: 32; radius: 9
-                                    color: openTgHover.hovered ? Theme.accentSoft : "transparent"
-                                    border.width: 1; border.color: Theme.accent
-                                    Text {
-                                        anchors.centerIn: parent; text: T.s("btn.open")
-                                        color: Theme.accent
-                                        font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold
-                                    }
-                                    HoverHandler { id: openTgHover; cursorShape: Qt.PointingHandCursor }
-                                    TapHandler { onTapped: backend.openUrl("https://t.me/KitsuneConnect") }
-                                }
-                            }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: String.fromCharCode(0xE943)        // Code — GitHub
-                                label: T.s("set.github")
-                                sub: T.s("set.github.sub")
-                                control: Rectangle {
-                                    width: 110; height: 32; radius: 9
-                                    color: openGhHover.hovered ? Theme.hover : "transparent"
-                                    border.width: 1; border.color: Theme.stroke
-                                    Text {
-                                        anchors.centerIn: parent; text: T.s("btn.open")
-                                        color: Theme.text
-                                        font.family: Theme.fontFamily; font.pixelSize: 13
-                                    }
-                                    HoverHandler { id: openGhHover; cursorShape: Qt.PointingHandCursor }
-                                    TapHandler { onTapped: backend.openUrl("https://github.com/Tawreos228/Kitsune-Connect") }
-                                }
-                            }
-                        }
-                    }
-
-                    // === ЯДРО (sing-box) — версии + автообнова ===
-                    Text { text: T.s("sec.core"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface; border.width: 1; border.color: Theme.stroke
-                        implicitHeight: coreCol.implicitHeight
-                        ColumnLayout {
-                            id: coreCol; width: parent.width; spacing: 0
-
-                            // sing-box (официальный, наш fallback) — авто-обновляется
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoReconnect
-                                label: "sing-box.exe"
-                                sub: (backend.coreVersion || T.s("sub.notinstalled")) +
-                                     (backend.coreLatest ? "  ·  " + T.s("misc.available") + ": " + backend.coreLatest : "")
-                                control: Rectangle {
-                                    id: updCoreCtl
-                                    visible: backend.coreUpdateAvailable
-                                    width: backend.coreUpdating ? 220 : 110
-                                    Behavior on width { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                                    height: 32; radius: 9
-                                    color: backend.coreUpdating ? Theme.surfaceAlt
-                                         : (updCoreHover.hovered ? Theme.accentSoft : "transparent")
-                                    Behavior on color { ColorAnimation { duration: Theme.durBase } }
-                                    border.width: 1
-                                    border.color: backend.coreUpdating ? Theme.stroke : Theme.accent
-
-                                    Rectangle {
-                                        anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                                        anchors.margins: 1
-                                        width: (parent.width - 2) * backend.coreUpdateProgress
-                                        radius: parent.radius - 1
-                                        color: Theme.accent
-                                        opacity: backend.coreUpdating ? 0.85 : 0
-                                        Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-                                        Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-                                    }
-                                    Text {
-                                        anchors.centerIn: parent
-                                        text: backend.coreUpdating
-                                            ? Math.round(backend.coreUpdateProgress * 100) + "%"
-                                            : T.s("sub.update")
-                                        color: backend.coreUpdating
-                                            ? (backend.coreUpdateProgress > 0.5 ? "white" : Theme.text)
-                                            : Theme.accent
-                                        font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold
-                                    }
-                                    HoverHandler { id: updCoreHover; enabled: !backend.coreUpdating; cursorShape: Qt.PointingHandCursor }
-                                    TapHandler { enabled: !backend.coreUpdating; onTapped: backend.updateCore() }
-                                }
-                            }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-
-                            // строка действий — ручная проверка обновлений
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoClock
-                                label: T.s("set.checkup")
-                                sub: T.s("set.checkup.sub")
-                                control: Rectangle {
-                                    width: 110; height: 32; radius: 9
-                                    color: checkUpdHover.hovered ? Theme.hover : "transparent"
-                                    border.width: 1; border.color: Theme.stroke
-                                    Text { anchors.centerIn: parent; text: T.s("btn.check"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13 }
-                                    HoverHandler { id: checkUpdHover; cursorShape: Qt.PointingHandCursor }
-                                    TapHandler { onTapped: backend.checkCoreUpdateForce() }
-                                }
-                            }
-                        }
-                    }
-
-                    // === ПОДПИСКА ===
-                    Text { text: T.s("sec.subscription"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface; border.width: 1; border.color: Theme.stroke
-                        implicitHeight: subCol.implicitHeight
-                        ColumnLayout {
-                            id: subCol; width: parent.width; spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoLink; label: T.s("set.autoconf")
-                                sub: T.s("set.autoconf.sub")
-                                control: Toggle { checked: win.setAutoConf; onToggled: function(value) { win.setAutoConf = value } }
-                            }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoReconnect
-                                label: T.s("set.subautoref")
-                                sub: T.s("set.subautoref.sub")
-                                control: Toggle {
-                                    checked: win.setSubAutoRefresh
-                                    onToggled: function(value) {
-                                        win.setSubAutoRefresh = value
-                                        backend.setSubAutoRefresh(value)
-                                    }
-                                }
-                            }
-                            // интервал — виден только если auto-refresh включён
-                            SettingRow {
-                                Layout.fillWidth: true
-                                visible: win.setSubAutoRefresh
-                                glyph: win.icoClock
-                                label: T.s("set.subinterval")
-                                sub: T.s("set.subinterval.sub")
-                                control: Segmented {
-                                    width: 220
-                                    options: [T.s("interval.3h"), T.s("interval.6h"), T.s("interval.12h"), T.s("interval.24h")]
-                                    currentIndex: win.subRefreshInterval === 3 ? 0
-                                                : win.subRefreshInterval === 6 ? 1
-                                                : win.subRefreshInterval === 24 ? 3 : 2
-                                    onSelected: function(index) {
-                                        var h = [3, 6, 12, 24][index] || 12
-                                        win.subRefreshInterval = h
-                                        backend.setSubRefreshInterval(h)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // === ПОДКЛЮЧЕНИЕ ===
-                    Text { text: T.s("sec.connection"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        radius: Theme.radius
-                        color: Theme.surface
-                        border.width: 1
-                        border.color: Theme.stroke
-                        implicitHeight: connCol.implicitHeight
-                        ColumnLayout {
-                            id: connCol
-                            width: parent.width
-                            spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoAutostart; label: T.s("set.autostart"); sub: T.s("set.autostart.sub")
-                                control: Toggle {
-                                    checked: win.setAutostart
-                                    onToggled: function(value) { win.setAutostart = value; backend.setAutostart(value) }
-                                }
-                            }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoLink; label: T.s("set.autoconnect"); sub: T.s("set.autoconnect.sub")
-                                control: Toggle { checked: backend.autoConnect; onToggled: function(value) { backend.autoConnect = value } }
-                            }
-                            Rectangle { visible: backend.autoConnect; Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow {
-                                visible: backend.autoConnect
-                                Layout.fillWidth: true
-                                glyph: win.icoReconnect; label: T.s("set.connectto"); sub: T.s("set.connectto.sub")
-                                control: Segmented { width: 220; options: [T.s("seg.last"), T.s("seg.fastest")]; currentIndex: backend.autoConnectMode; onSelected: function(index) { backend.autoConnectMode = index } }
-                            }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoReconnect; label: T.s("set.reconnect"); sub: T.s("set.reconnect.sub")
-                                control: Toggle {
-                                    checked: win.setReconnect
-                                    onToggled: function(value) { win.setReconnect = value; backend.setReconnectEnabled(value) }
-                                }
-                            }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoReconnect
-                                label: T.s("set.failover")
-                                sub: T.s("set.failover.sub")
-                                control: Toggle { checked: win.setAutoFailover; onToggled: function(value) { win.setAutoFailover = value } }
-                            }
-                        }
-                    }
-
-                    // === ГОРЯЧАЯ КЛАВИША ===
-                    Text { text: T.s("sec.hotkey"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface; border.width: 1; border.color: Theme.stroke
-                        implicitHeight: hkCol.implicitHeight
-                        ColumnLayout {
-                            id: hkCol; width: parent.width; spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: String.fromCharCode(0xE765); label: T.s("set.hotkey"); sub: T.s("set.hotkey.sub")
-                                control: Toggle { checked: backend.hotkeyEnabled; onToggled: function(value) { backend.hotkeyEnabled = value } }
-                            }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: String.fromCharCode(0xE70F); label: T.s("set.combo"); sub: T.s("set.combo.sub")
-                                control: HotkeyField {}
-                            }
-                        }
-                    }
-
-                    // === БЕЗОПАСНОСТЬ ===
-                    Text { text: T.s("sec.security"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        radius: Theme.radius
-                        color: Theme.surface
-                        border.width: 1
-                        border.color: Theme.stroke
-                        implicitHeight: secCol.implicitHeight
-                        ColumnLayout {
-                            id: secCol
-                            width: parent.width
-                            spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoShield; label: T.s("set.killswitch")
-                                sub: T.s("set.killswitch.sub")
-                                control: Toggle {
-                                    checked: win.setKill
-                                    onToggled: function(value) { win.setKill = value; backend.setKillSwitchEnabled(value) }
-                                }
-                            }
-                        }
-                    }
-
-                    // === ВХОДЯЩЕЕ ===
-                    Text { text: T.s("sec.inbound"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface; border.width: 1; border.color: Theme.stroke
-                        implicitHeight: inCol.implicitHeight
-                        ColumnLayout {
-                            id: inCol; width: parent.width; spacing: 0
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoPort; label: T.s("set.port"); sub: T.s("set.port.sub"); control: ValueField { fieldWidth: 90; numeric: true; text: win.portMixed; onEdited: function(value) { win.portMixed = value } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoLink; label: T.s("set.lan"); sub: T.s("set.lan.sub"); control: Toggle { checked: win.setLan; onToggled: function(value) { win.setLan = value } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoSniff; label: T.s("set.sniff"); sub: T.s("set.sniff.sub"); control: Toggle { checked: win.setSniff; onToggled: function(value) { win.setSniff = value } } }
-                        }
-                    }
-
-                    // === TUN ===
-                    Text { text: T.s("sec.tun"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface; border.width: 1; border.color: Theme.stroke
-                        implicitHeight: tunCol.implicitHeight
-                        ColumnLayout {
-                            id: tunCol; width: parent.width; spacing: 0
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoTun; label: T.s("set.tunmode"); sub: T.s("set.tunmode.sub"); control: Toggle { checked: backend.mode === "tun"; onToggled: function(value) { backend.setMode(value ? "tun" : "proxy") } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoTun; label: T.s("set.tunstack"); control: Segmented { width: 210; options: ["gVisor", "system", "mixed"]; currentIndex: win.tunStack; onSelected: function(index) { win.tunStack = index } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoPort; label: "MTU"; control: ValueField { fieldWidth: 90; numeric: true; text: win.mtu; onEdited: function(value) { win.mtu = value } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoShield; label: T.s("set.strict"); sub: T.s("set.strict.sub"); control: Toggle { checked: win.setStrictRoute; onToggled: function(value) { win.setStrictRoute = value } } }
-                        }
-                    }
-
-                    // === DNS ===
-                    Text { text: T.s("sec.dns"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface; border.width: 1; border.color: Theme.stroke
-                        implicitHeight: dnsCol.implicitHeight
-                        ColumnLayout {
-                            id: dnsCol; width: parent.width; spacing: 0
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoDns; label: T.s("set.dnsremote"); sub: T.s("set.dnsremote.sub"); control: ValueField { fieldWidth: 220; text: win.dnsRemote; onEdited: function(value) { win.dnsRemote = value } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoDns; label: T.s("set.dnsdirect"); sub: T.s("set.dnsdirect.sub"); control: ValueField { fieldWidth: 140; text: win.dnsDirect; onEdited: function(value) { win.dnsDirect = value } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoShield; label: T.s("set.fakeip"); sub: T.s("set.fakeip.sub"); control: Toggle { checked: win.setFakeIp; onToggled: function(value) { win.setFakeIp = value } } }
-                        }
-                    }
-
-                    // === MUX ===
-                    Text { text: T.s("sec.mux"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface; border.width: 1; border.color: Theme.stroke
-                        implicitHeight: muxCol.implicitHeight
-                        ColumnLayout {
-                            id: muxCol; width: parent.width; spacing: 0
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoMux; label: T.s("set.mux"); sub: T.s("set.mux.sub"); control: Toggle { checked: win.setMux; onToggled: function(value) { win.setMux = value } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoMux; label: T.s("set.muxproto"); control: Segmented { width: 210; options: ["smux", "yamux", "h2mux"]; currentIndex: win.muxProto; onSelected: function(index) { win.muxProto = index } } }
-                        }
-                    }
-
-                    // === ДИАГНОСТИКА (панель логов скрыта по умолчанию — открывается явно) ===
-                    Text { text: T.s("sec.diagnostics"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface
-                        border.width: 1; border.color: Theme.stroke
-                        implicitHeight: dgCol.implicitHeight
-                        ColumnLayout {
-                            id: dgCol; width: parent.width; spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoLogs
-                                label: T.s("logs.title")
-                                sub: T.s("logs.sub")
-                                control: Rectangle {
-                                    id: openLogsBtn
-                                    width: 110; height: 32; radius: 9
-                                    color: openLogsHover.hovered ? Theme.hover : "transparent"
-                                    border.width: 1; border.color: Theme.stroke
-                                    Text { anchors.centerIn: parent; text: T.s("btn.open"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13 }
-                                    HoverHandler { id: openLogsHover; cursorShape: Qt.PointingHandCursor }
-                                    TapHandler { onTapped: win.logsOpen = true }
-                                }
-                            }
-                        }
-                    }
-
-                    Item { Layout.preferredHeight: 8 }
-                }
-            }
-
-            // --- страница: Routing ---
-            Flickable {
-                anchors.fill: parent
-                anchors.margins: Theme.pad
-                opacity: win.currentIndex === 2 ? 1 : 0
-                visible: opacity > 0.01
-                Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-                contentWidth: width
-                contentHeight: rtCol.implicitHeight
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ThinScrollBar {}
-
-                ColumnLayout {
-                    id: rtCol
-                    width: parent.width
-                    spacing: 10
-
-                    Text {
-                        text: T.s("page.routing")
-                        color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 22; font.weight: Font.DemiBold
-                        Layout.bottomMargin: 6
-                    }
-
-                    // ── Профили маршрутизации (именованные пресеты настроек+правил) ──
-                    Text { text: T.s("rt.profiles"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1 }
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Repeater {
-                            model: win.routingProfiles
-                            delegate: Rectangle {
-                                id: profChip
-                                required property var modelData
-                                required property int index
-                                readonly property bool active: win.currentProfileId === profChip.modelData.id
-                                readonly property bool removable: profChip.modelData.id !== "default"
-                                height: 30
-                                width: profRow.implicitWidth + (profChip.removable ? 36 : 20)
-                                radius: 15
-                                color: profChip.active ? Theme.accent
-                                     : (profHover.hovered ? Qt.lighter(Theme.surface, 1.2) : Theme.surface)
-                                border.width: 1
-                                border.color: profChip.active ? Theme.accent : Theme.stroke
-                                Behavior on color { ColorAnimation { duration: Theme.durFast } }
-
-                                Row {
-                                    id: profRow
-                                    anchors.left: parent.left; anchors.leftMargin: 12
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 8
-                                    Text {
-                                        text: profChip.modelData.name
-                                        color: profChip.active ? "white" : Theme.text
-                                        font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.DemiBold
-                                        anchors.verticalCenter: parent.verticalCenter
-                                    }
-                                }
-                                // крестик удаления (только для не-дефолтных)
-                                Text {
-                                    visible: profChip.removable && (profHover.hovered || profChip.active)
-                                    text: "✕"
-                                    color: profChip.active ? Qt.rgba(1,1,1,0.7) : Theme.textMuted
-                                    font.family: Theme.fontFamily; font.pixelSize: 12
-                                    anchors.right: parent.right; anchors.rightMargin: 10
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    HoverHandler { id: profDelHover; cursorShape: Qt.PointingHandCursor }
-                                    TapHandler {
-                                        onTapped: win.askConfirm(T.s("confirm.delprof") + profChip.modelData.name + T.s("confirm.tail"),
-                                                                 function() { win.deleteProfile(profChip.modelData.id) })
-                                    }
-                                }
-                                HoverHandler { id: profHover; cursorShape: Qt.PointingHandCursor }
-                                TapHandler {
-                                    enabled: !profDelHover.hovered
-                                    onTapped: win.applyProfile(profChip.modelData.id)
-                                }
-                            }
-                        }
-                        // "+" — добавить новый профиль
-                        Rectangle {
-                            height: 30; width: 30; radius: 15
-                            color: addProfHover.hovered ? Theme.hover : "transparent"
-                            border.width: 1; border.color: Theme.stroke
-                            Text { anchors.centerIn: parent; text: "+"; color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 16; font.weight: Font.Bold }
-                            HoverHandler { id: addProfHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: { win.newProfileName = ""; win.newProfileOpen = true } }
-                        }
-                    }
-                    Text {
-                        text: T.s("misc.profile.hint")
-                        color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; wrapMode: Text.Wrap
-                        Layout.fillWidth: true; Layout.bottomMargin: 8
-                    }
-
-                    Text { text: T.s("rt.profilefinal"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface
-                        border.width: 1; border.color: Theme.stroke
-                        implicitHeight: rtProfCol.implicitHeight
-                        ColumnLayout {
-                            id: rtProfCol
-                            width: parent.width; spacing: 0
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoRouting; label: T.s("set.routeprofile")
-                                control: Segmented { width: 210; options: [T.s("seg.auto"), T.s("seg.global"), T.s("seg.ru")]; currentIndex: win.rtProfile; onSelected: function(index) { win.rtProfile = index } }
-                            }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow {
-                                Layout.fillWidth: true
-                                glyph: win.icoShield; label: T.s("set.routefinal"); sub: T.s("set.routefinal.sub")
-                                control: Segmented { width: 230; options: [T.s("seg.proxy"), T.s("seg.direct"), T.s("seg.block")]; currentIndex: win.rtFinal; onSelected: function(index) { win.rtFinal = index } }
-                            }
-                        }
-                    }
-
-                    Text { text: T.s("rt.presets"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1; Layout.topMargin: 8 }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface
-                        border.width: 1; border.color: Theme.stroke
-                        implicitHeight: rtPreCol.implicitHeight
-                        ColumnLayout {
-                            id: rtPreCol
-                            width: parent.width; spacing: 0
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoLink; label: T.s("set.routelan"); sub: T.s("set.routelan.sub"); control: Toggle { checked: win.rtLan; onToggled: function(value) { win.rtLan = value } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoRouting; label: T.s("set.routeru"); sub: T.s("set.routeru.sub"); control: Toggle { checked: win.rtRegionDirect; onToggled: function(value) { win.rtRegionDirect = value } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoShield; label: T.s("set.adblock"); sub: T.s("set.adblock.sub"); control: Toggle { checked: win.rtAdblock; onToggled: function(value) { win.rtAdblock = value } } }
-                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 50; height: 1; color: Theme.stroke }
-                            SettingRow { Layout.fillWidth: true; glyph: win.icoLock; label: T.s("set.proxyall"); sub: T.s("set.proxyall.sub"); control: Toggle { checked: win.rtProxyAll; onToggled: function(value) { win.rtProxyAll = value } } }
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Layout.topMargin: 8
-                        Text { text: T.s("rt.rules"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1 }
-                        Item { Layout.fillWidth: true }
-                        // импорт правил из чужих клиентов
-                        Rectangle {
-                            width: importRow.implicitWidth + 22; height: 28; radius: 14
-                            color: importRulesHover.hovered ? Theme.hover : "transparent"
-                            border.width: 1; border.color: Theme.stroke
-                            Row {
-                                id: importRow; anchors.centerIn: parent; spacing: 6
-                                Text { text: String.fromCharCode(0xE8B5); font.family: Theme.iconFamily; font.pixelSize: 13; color: Theme.textSub; anchors.verticalCenter: parent.verticalCenter }
-                                Text { text: T.s("btn.importrules"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.Medium; anchors.verticalCenter: parent.verticalCenter }
-                            }
-                            HoverHandler { id: importRulesHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: { win.importDraft = ""; win.importRulesOpen = true } }
-                        }
-                        Rectangle {
-                            width: addRow.implicitWidth + 24; height: 28; radius: 14
-                            color: addHover.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent
-                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                            Row {
-                                id: addRow
-                                anchors.centerIn: parent
-                                spacing: 6
-                                Text { text: "+"; color: "white"; font.family: Theme.fontFamily; font.pixelSize: 16; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter }
-                                Text { text: T.s("btn.rule"); color: "white"; font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter }
-                            }
-                            HoverHandler { id: addHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: win.openRuleEditor() }
-                        }
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface
-                        border.width: 1; border.color: Theme.stroke
-                        implicitHeight: Math.max(52, rulesList.contentHeight)
-                        clip: true
-                        ListView {
-                            id: rulesList
-                            anchors.fill: parent
-                            interactive: false
-                            model: win.routeRules
-                            delegate: Item {
-                                id: rwrap
-                                required property int index
-                                required property var modelData
-                                width: rulesList.width
-                                // process-правила управляются секцией «ПРИЛОЖЕНИЯ» ниже — не показываем дубликат
-                                // в общем списке. height:0 + visible:false: ListView их пропускает по высоте,
-                                // но индексы остаются исходными → drag-sort/remove работают без мапинга.
-                                readonly property bool _hidden: rwrap.modelData.type === "process"
-                                visible: !rwrap._hidden
-                                height: rwrap._hidden ? 0 : 52
-                                z: dragMa.drag.active ? 2 : 1
-                                readonly property color actColor: modelData.action === "proxy" ? Theme.accent
-                                    : modelData.action === "direct" ? Theme.green : Theme.red
-                                readonly property string actText: modelData.action === "proxy" ? T.s("seg.proxy")
-                                    : modelData.action === "direct" ? T.s("seg.direct") : T.s("seg.block")
-
-                                Rectangle {
-                                    id: rcontent
-                                    width: rwrap.width
-                                    height: 52
-                                    y: 0
-                                    color: dragMa.drag.active ? Theme.surfaceAlt : "transparent"
-                                    Behavior on y { enabled: !dragMa.drag.active; NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
-
-                                    Rectangle { visible: rwrap.index > 0 && !dragMa.drag.active; anchors.top: parent.top; x: 16; width: parent.width - 32; height: 1; color: Theme.stroke }
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 12; anchors.rightMargin: 16
-                                        spacing: 10
-                                        Item {
-                                            Layout.alignment: Qt.AlignVCenter
-                                            implicitWidth: 26; implicitHeight: 44
-                                            Rectangle {
-                                                anchors.centerIn: parent
-                                                width: 24; height: 30; radius: 7
-                                                color: dragMa.pressed ? Theme.surfaceAlt : dragMa.containsMouse ? Theme.hover : "transparent"
-                                                Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                                            }
-                                            Text {
-                                                anchors.centerIn: parent
-                                                text: String.fromCharCode(0xE700)
-                                                font.family: Theme.iconFamily; font.pixelSize: 15
-                                                color: dragMa.pressed ? Theme.accent : dragMa.containsMouse ? Theme.text : Theme.textMuted
-                                                Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                                            }
-                                            MouseArea {
-                                                id: dragMa
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.SizeVerCursor
-                                                preventStealing: true
-                                                drag.target: rcontent
-                                                drag.axis: Drag.YAxis
-                                                onReleased: {
-                                                    var shift = Math.round(rcontent.y / rwrap.height)
-                                                    var t = Math.max(0, Math.min(win.routeRules.length - 1, rwrap.index + shift))
-                                                    rcontent.y = 0
-                                                    win.moveRule(rwrap.index, t)
-                                                }
-                                            }
-                                        }
-                                        Rectangle {
-                                            Layout.alignment: Qt.AlignVCenter
-                                            width: tt.width + 16; height: 22; radius: 6
-                                            color: Theme.surfaceAlt
-                                            Text { id: tt; anchors.centerIn: parent; text: rwrap.modelData.type; color: Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 10; font.weight: Font.DemiBold }
-                                        }
-                                        Text {
-                                            Layout.fillWidth: true; Layout.alignment: Qt.AlignVCenter
-                                            text: rwrap.modelData.value
-                                            color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13; elide: Text.ElideRight
-                                        }
-                                        Rectangle {
-                                            Layout.alignment: Qt.AlignVCenter
-                                            width: at.width + 18; height: 24; radius: 12
-                                            color: Qt.rgba(rwrap.actColor.r, rwrap.actColor.g, rwrap.actColor.b, 0.16)
-                                            Text { id: at; anchors.centerIn: parent; text: rwrap.actText; color: rwrap.actColor; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold }
-                                        }
-                                        Text {
-                                            Layout.alignment: Qt.AlignVCenter
-                                            text: "✕"; color: rdelHover.hovered ? Theme.red : Theme.textMuted
-                                            font.family: Theme.fontFamily; font.pixelSize: 13
-                                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                                            HoverHandler { id: rdelHover; cursorShape: Qt.PointingHandCursor }
-                                            TapHandler { onTapped: win.routeRules = win.routeRules.filter(function(r, i) { return i !== rwrap.index }) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // === ПРИЛОЖЕНИЯ — per-app проксирование (тумблеры) ===
-                    RowLayout {
-                        Layout.fillWidth: true; Layout.topMargin: 14
-                        Text { text: T.s("rt.apps"); color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1 }
-                        Item { Layout.fillWidth: true }
-                        // мини-кнопка «Сбросить per-app правила» — видна только если есть что сбрасывать
-                        Rectangle {
-                            visible: win.routeRules.filter(function(r) { return r.type === "process" }).length > 0
-                            width: 110; height: 28; radius: 8
-                            color: resetAppsHover.hovered ? Theme.hover : "transparent"
-                            border.width: 1; border.color: Theme.stroke
-                            Text { anchors.centerIn: parent; text: T.s("btn.reset"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 12 }
-                            HoverHandler { id: resetAppsHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: win.askConfirm(T.s("confirm.delperapp"), function() { win.resetAppRules() }) }
-                        }
-                        Rectangle {
-                            // кнопка «+ Добавить» — открывает системный файл-пикер для exe
-                            width: 105; height: 28; radius: 8
-                            color: addAppHover.hovered ? Theme.hover : "transparent"
-                            border.width: 1; border.color: Theme.stroke
-                            Row { anchors.centerIn: parent; spacing: 5
-                                Text { text: "+"; color: Theme.accent; font.family: Theme.fontFamily; font.pixelSize: 14; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter }
-                                Text { text: T.s("btn.add"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
-                            }
-                            HoverHandler { id: addAppHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: backend.addCustomAppDialog() }
-                        }
-                        Rectangle {
-                            // мини-кнопка «Пересканировать»
-                            width: 130; height: 28; radius: 8
-                            color: rescanHover.hovered ? Theme.hover : "transparent"
-                            border.width: 1; border.color: Theme.stroke
-                            Text { anchors.centerIn: parent; text: T.s("btn.rescan"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 12 }
-                            HoverHandler { id: rescanHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: backend.scanApps() }
-                        }
-                    }
-                    Text {
-                        text: {
-                            var finalT = win.rtFinal === 1 ? T.s("seg.direct") : win.rtFinal === 2 ? T.s("seg.block") : T.s("seg.proxy")
-                            var p = win._findProfile(win.currentProfileId)
-                            return T.s("apps.activeprofile") + (p ? p.name : "—") + T.s("apps.defaultis") + finalT + "). "
-                                + T.s("apps.action.hint")
-                        }
-                        color: Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 11; wrapMode: Text.Wrap
-                        Layout.fillWidth: true
-                    }
-
-                    // поле поиска
-                    ValueField {
-                        Layout.fillWidth: true
-                        align: TextInput.AlignLeft
-                        text: win.appFilter
-                        placeholder: T.s("apps.search")
-                        onEdited: function(value) { win.appFilter = value }
-                    }
-
-                    // список приложений
-                    Rectangle {
-                        Layout.fillWidth: true; radius: Theme.radius; color: Theme.surface
-                        border.width: 1; border.color: Theme.stroke
-                        implicitHeight: appsCol.implicitHeight > 0 ? appsCol.implicitHeight + 8 : 56
-                        ColumnLayout {
-                            id: appsCol
-                            width: parent.width; spacing: 0
-
-                            // пустое состояние (на момент сканирования)
-                            Text {
-                                visible: (backend.appList || []).length === 0
-                                Layout.fillWidth: true
-                                Layout.margins: 14
-                                text: T.s("apps.scanning")
-                                color: Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 13
-                            }
-                            Text {
-                                visible: (backend.appList || []).length > 0 && win.appsFiltered().length === 0
-                                Layout.fillWidth: true
-                                Layout.margins: 14
-                                text: T.s("apps.notfound") + win.appFilter + "»"
-                                color: Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 13
-                            }
-
-                            Repeater {
-                                model: win.appsFiltered()
-                                delegate: Item {
-                                    id: appRow
-                                    required property var modelData
-                                    required property int index
-                                    width: appsCol.width
-                                    height: 44
-
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        color: appHover.hovered ? Theme.hover : "transparent"
-                                        HoverHandler { id: appHover }
-                                    }
-                                    Rectangle {
-                                        visible: appRow.index < win.appsFiltered().length - 1
-                                        anchors.bottom: parent.bottom; anchors.left: parent.left; anchors.right: parent.right
-                                        anchors.leftMargin: 50
-                                        height: 1; color: Theme.stroke
-                                    }
-
-                                    RowLayout {
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 14; anchors.rightMargin: 14
-                                        spacing: 12
-                                        Image {
-                                            width: 22; height: 22
-                                            sourceSize.width: 44; sourceSize.height: 44
-                                            source: appRow.modelData.icon
-                                            fillMode: Image.PreserveAspectFit
-                                            smooth: true
-                                            Layout.alignment: Qt.AlignVCenter
-                                            // фоллбэк если иконки нет
-                                            Rectangle { anchors.fill: parent; visible: parent.status !== Image.Ready; color: Theme.surfaceAlt; radius: 4 }
-                                        }
-                                        ColumnLayout {
-                                            Layout.fillWidth: true; spacing: 1
-                                            Text {
-                                                text: appRow.modelData.name
-                                                color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13
-                                                elide: Text.ElideRight; Layout.fillWidth: true
-                                            }
-                                            Text {
-                                                text: appRow.modelData.exeName
-                                                color: Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 10
-                                                elide: Text.ElideRight; Layout.fillWidth: true
-                                            }
-                                        }
-                                        Segmented {
-                                            id: appSeg
-                                            width: 188
-                                            options: [T.s("seg.auto"), T.s("seg.vpn"), T.s("seg.direct")]
-                                            Layout.alignment: Qt.AlignVCenter
-                                            onSelected: win.setAppRouteState(
-                                                appRow.modelData.exeName,
-                                                index === 1 ? "proxy" : index === 2 ? "direct" : "auto")
-                                            // Segmented сам ставит currentIndex императивно при тапе (ломает inline-биндинг).
-                                            // Binding-элемент пере-устанавливает значение при ЛЮБОМ изменении routeRules
-                                            // (включая правки из глобальной таблицы правил или Сброс).
-                                            Binding on currentIndex {
-                                                value: {
-                                                    var s = win.appRouteState(appRow.modelData.exeName)
-                                                    return s === "proxy" ? 1 : s === "direct" ? 2 : 0
-                                                }
-                                            }
-                                        }
-                                        // крестик удаления — только для пользовательских (вручную добавленных)
-                                        Text {
-                                            visible: !!appRow.modelData.custom
-                                            text: "✕"
-                                            color: rmCustomHover.hovered ? Theme.red : Theme.textMuted
-                                            font.family: Theme.fontFamily; font.pixelSize: 13
-                                            Layout.alignment: Qt.AlignVCenter
-                                            Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                                            HoverHandler { id: rmCustomHover; cursorShape: Qt.PointingHandCursor }
-                                            TapHandler {
-                                                onTapped: {
-                                                    // снимаем правило, чтобы не оставить «висящее» process-правило
-                                                    win.setAppRouteState(appRow.modelData.exeName, "auto")
-                                                    backend.removeCustomApp(appRow.modelData.exeName)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Item { Layout.preferredHeight: 8 }
-                }
-            }
-
-            // перехват кликов вне выпадающего меню
-            MouseArea {
-                anchors.fill: parent
-                visible: win.serverMenuOpen
-                z: 90
-                onClicked: win.serverMenuOpen = false
-            }
-
-            // выпадающее меню выбора сервера (под пилюлей, раскрывается вниз)
-            Item {
-                id: serverMenu
-                z: 100
-                width: 340
-                height: Math.min(backend.servers.length * 70 + 12, 330)
-
-                readonly property bool openUp: {
-                    var _ = win.width + win.height + (win.serverMenuOpen ? 1 : 0)
-                    var topY = pill.mapToItem(content, 0, 0).y
-                    return (topY + pill.height + 8 + height) > content.height
-                }
-                x: { var _ = win.width + win.height + (win.serverMenuOpen ? 1 : 0); return pill.mapToItem(content, 0, 0).x }
-                y: {
-                    var _ = win.width + win.height + (win.serverMenuOpen ? 1 : 0)
-                    var topY = pill.mapToItem(content, 0, 0).y
-                    return openUp ? (topY - height - 8) : (topY + pill.height + 8)
-                }
-                visible: opacity > 0.01
-                opacity: win.serverMenuOpen ? 1 : 0
-                scale: win.serverMenuOpen ? 1 : 0.96
-                transformOrigin: openUp ? Item.Bottom : Item.Top
-                Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                Behavior on scale { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: Theme.radiusLg
-                    color: Theme.surface
-                    border.width: 1
-                    border.color: Theme.stroke
-                    layer.enabled: true
-                    layer.effect: MultiEffect {
-                        shadowEnabled: true
-                        shadowColor: Theme.shadow
-                        shadowBlur: 1.0
-                        shadowVerticalOffset: 12
-                    }
-
-                    ListView {
-                        anchors.fill: parent
-                        anchors.margins: 6
-                        clip: true
-                        spacing: 4
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ThinScrollBar {}
-                        model: backend.servers
-                        delegate: ServerCard {
-                            required property var modelData
-                            width: ListView.view.width
-                            code: modelData.code
-                            country: modelData.country
-                            city: modelData.city
-                            ping: modelData.ping
-                            isAwg: !!(modelData.jc !== undefined || modelData.h1 !== undefined || modelData.i1 !== undefined)
-                            onPicked: { win.serverMenuOpen = false }
-                        }
-                    }
-                }
+                Pages.DashboardPage { objectName: "dashboardPage"; shell: win }
+                Pages.LocationsPage { objectName: "locationsPage"; shell: win; overlayHost: content }
+                Pages.RoutingPage { objectName: "routingPage"; shell: win }
+                Pages.SettingsPage { objectName: "settingsPage"; shell: win }
             }
 
             // контекстное меню сервера (правый клик)
@@ -2476,7 +648,7 @@ ApplicationWindow {
                 x: Math.max(8, Math.min(win.ctxX, content.width - width - 8))
                 y: Math.max(8, Math.min(win.ctxY, content.height - height - 8))
                 implicitHeight: ctxCol.implicitHeight + 12
-                radius: 12
+                radius: Theme.radius
                 color: Theme.surface
                 border.width: 1; border.color: Theme.stroke
                 visible: opacity > 0.01
@@ -2485,8 +657,7 @@ ApplicationWindow {
                 transformOrigin: Item.TopLeft
                 Behavior on opacity { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
                 Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
-                layer.enabled: true
-                layer.effect: MultiEffect { shadowEnabled: true; shadowColor: Theme.shadow; shadowBlur: 1.0; shadowVerticalOffset: 10 }
+
 
                 ColumnLayout {
                     id: ctxCol
@@ -2494,7 +665,7 @@ ApplicationWindow {
                     x: 6; y: 6
                     spacing: 1
 
-                    CtxItem { glyph: String.fromCharCode(0xE7E8); label: T.s("ctx.connect"); onClicked: { backend.selectServer(win.ctxName()); if (backend.status === "disconnected") backend.toggle(); win.ctxOpen = false } }
+                    CtxItem { glyph: String.fromCharCode(0xE7E8); label: T.s("ctx.connect"); onClicked: { if (win.ctxIndex >= 0) { backend.selectServer(win.ctxServerId); if (backend.status === "disconnected") backend.toggle() }; win.ctxOpen = false } }
                     CtxItem { glyph: String.fromCharCode(0xE70F); label: T.s("ctx.edit"); onClicked: { win.openServerEditor(win.ctxIndex); win.ctxOpen = false } }
                     CtxItem { glyph: String.fromCharCode(0xE8C8); label: T.s("ctx.duplicate"); onClicked: { backend.duplicateServer(win.ctxIndex); win.ctxOpen = false } }
                     CtxItem { glyph: String.fromCharCode(0xE72D); label: T.s("ctx.share"); onClicked: { win.openShare(win.ctxIndex); win.ctxOpen = false } }
@@ -2506,7 +677,7 @@ ApplicationWindow {
                         onClicked: { backend.toggleFavorite(win.ctxIndex); win.ctxOpen = false }
                     }
                     Rectangle { Layout.fillWidth: true; Layout.leftMargin: 10; Layout.rightMargin: 10; Layout.topMargin: 4; Layout.bottomMargin: 4; height: 1; color: Theme.stroke }
-                    CtxItem { glyph: String.fromCharCode(0xE74D); label: T.s("ctx.delete"); danger: true; onClicked: { var n = win.ctxName(); var i = win.ctxIndex; win.ctxOpen = false; win.askConfirm(T.s("confirm.delsrv") + n + T.s("confirm.tail"), function() { backend.removeServer(i) }) } }
+                    CtxItem { glyph: String.fromCharCode(0xE74D); label: T.s("ctx.delete"); danger: true; onClicked: { var n = win.ctxName(); var serverId = win.ctxServerId; win.ctxOpen = false; win.askConfirm(T.s("confirm.delsrv") + n + T.s("confirm.tail"), function() { backend.removeServer(win.serverIndex(serverId)) }) } }
                     Rectangle { Layout.fillWidth: true; Layout.leftMargin: 10; Layout.rightMargin: 10; Layout.topMargin: 4; Layout.bottomMargin: 4; height: 1; color: Theme.stroke }
                     CtxItem { glyph: String.fromCharCode(0xE710); label: T.s("ctx.connect"); onClicked: { win.openServerEditor(-1); win.ctxOpen = false } }
                 }
@@ -2533,8 +704,7 @@ ApplicationWindow {
                 scale: win.addSubOpen ? 1 : 0.94
                 Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
                 Behavior on scale { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                layer.enabled: true
-                layer.effect: MultiEffect { shadowEnabled: true; shadowColor: Theme.shadow; shadowBlur: 1.0; shadowVerticalOffset: 16 }
+
 
                 ColumnLayout {
                     id: asCol
@@ -2561,7 +731,7 @@ ApplicationWindow {
                         Layout.fillWidth: true; Layout.topMargin: 6
                         Item { Layout.fillWidth: true }
                         Rectangle {
-                            width: 96; height: 36; radius: 10
+                            width: 96; height: 36; radius: Theme.radius
                             color: cancelSubHover.hovered ? Theme.hover : "transparent"
                             border.width: 1; border.color: Theme.stroke
                             Text { anchors.centerIn: parent; text: T.s("btn.cancel"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13 }
@@ -2569,11 +739,11 @@ ApplicationWindow {
                             TapHandler { onTapped: win.addSubOpen = false }
                         }
                         Rectangle {
-                            width: 116; height: 36; radius: 10
+                            width: 116; height: 36; radius: Theme.radius
                             readonly property bool ready: win.draftSubUrl.length > 0
-                            color: !ready ? Theme.surfaceAlt : (addSubHover2.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent)
+                            color: !ready ? Theme.surfaceAlt : (addSubHover2.hovered ? Theme.primaryHover : Theme.accent)
                             Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                            Text { anchors.centerIn: parent; text: T.s("btn.add"); color: parent.ready ? "white" : Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Text { anchors.centerIn: parent; text: T.s("btn.add"); color: parent.ready ? Theme.primaryText : Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
                             HoverHandler { id: addSubHover2; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: win.addSub() }
                         }
@@ -2602,15 +772,22 @@ ApplicationWindow {
                 scale: win.serverEditorOpen ? 1 : 0.94
                 Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
                 Behavior on scale { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                layer.enabled: true
-                layer.effect: MultiEffect { shadowEnabled: true; shadowColor: Theme.shadow; shadowBlur: 1.0; shadowVerticalOffset: 18 }
+
 
                 readonly property bool pV: win.epProtocol === "vless"
                 readonly property bool pVm: win.epProtocol === "vmess"
                 readonly property bool pT: win.epProtocol === "trojan"
                 readonly property bool pSs: win.epProtocol === "shadowsocks"
                 readonly property bool pWg: win.epProtocol === "wireguard"
-                readonly property bool tlsCap: pV || pVm || pT
+                readonly property bool windowsVpn: win.epProtocol === "ikev2"
+                readonly property bool transportCap: pV || pVm || pT
+                readonly property bool authProxy: ["naive", "socks", "http"].indexOf(win.epProtocol) >= 0
+                readonly property bool quicVpn: ["hysteria2", "tuic"].indexOf(win.epProtocol) >= 0
+                readonly property bool uuidCap: pV || pVm || win.epProtocol === "tuic"
+                readonly property bool passwordCap: pT || pSs || authProxy || quicVpn || win.epProtocol === "anytls"
+                readonly property bool tlsCap: transportCap || win.epProtocol === "http"
+                readonly property bool sniCap: (tlsCap && win.epTls) || quicVpn || win.epProtocol === "naive" || win.epProtocol === "anytls"
+                readonly property bool pathCap: transportCap && ["ws", "httpupgrade", "xhttp", "splithttp"].indexOf(win.epTransport) >= 0
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -2619,7 +796,7 @@ ApplicationWindow {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: win.epIndex < 0 ? T.s("misc.newsrv") : T.s("modal.srv.title"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 17; font.weight: Font.DemiBold }
+                        Text { text: win.epServerId === "" ? T.s("misc.newsrv") : T.s("modal.srv.title"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 17; font.weight: Font.DemiBold }
                         Item { Layout.fillWidth: true }
                         Text {
                             visible: win.epIndex >= 0
@@ -2628,7 +805,15 @@ ApplicationWindow {
                             color: delSrvHover.hovered ? Theme.red : Theme.textMuted
                             Behavior on color { ColorAnimation { duration: Theme.durFast } }
                             HoverHandler { id: delSrvHover; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: win.askConfirm(T.s("confirm.delsrv") + win.epName + T.s("confirm.tail"), function() { backend.removeServer(win.epIndex); win.serverEditorOpen = false }) }
+                            TapHandler {
+                                onTapped: {
+                                    var serverId = win.epServerId
+                                    win.askConfirm(T.s("confirm.delsrv") + win.epName + T.s("confirm.tail"), function() {
+                                        backend.removeServer(win.serverIndex(serverId))
+                                        win.serverEditorOpen = false
+                                    })
+                                }
+                            }
                         }
                     }
 
@@ -2653,18 +838,35 @@ ApplicationWindow {
                             FLabel { text: T.s("modal.srv.proto") }
                             ChipRow { Layout.fillWidth: true; options: win.protoList; current: win.epProtocol; onPicked: function(value) { win.epProtocol = value } }
 
-                            FLabel { text: T.s("modal.srv.addrport") }
+                            FLabel { text: T.s(serverEditor.windowsVpn ? "modal.srv.windows_vpn" : "modal.srv.addrport") }
                             RowLayout {
                                 Layout.fillWidth: true; spacing: 8
-                                ValueField { Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epAddress; placeholder: "example.com"; onEdited: function(value) { win.epAddress = value } }
-                                ValueField { fieldWidth: 92; numeric: true; text: win.epPort; placeholder: "443"; onEdited: function(value) { win.epPort = value } }
+                                ValueField { Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epAddress; placeholder: serverEditor.windowsVpn ? "" : "example.com"; onEdited: function(value) { win.epAddress = value } }
+                                ValueField { visible: !serverEditor.windowsVpn; fieldWidth: 92; numeric: true; text: win.epPort; placeholder: "443"; onEdited: function(value) { win.epPort = value } }
+                                Button {
+                                    visible: serverEditor.windowsVpn
+                                    text: T.s("modal.srv.windows_pick")
+                                    onClicked: {
+                                        var profileName = backend.pickWindowsIkev2Profile()
+                                        if (profileName) win.epAddress = profileName
+                                    }
+                                }
                             }
 
-                            FLabel { visible: serverEditor.pV || serverEditor.pVm; text: "UUID" }
-                            ValueField { visible: serverEditor.pV || serverEditor.pVm; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epUuid; placeholder: T.s("modal.srv.uuidph"); onEdited: function(value) { win.epUuid = value } }
+                            FLabel { visible: serverEditor.uuidCap; text: "UUID" }
+                            ValueField { visible: serverEditor.uuidCap; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epUuid; placeholder: T.s("modal.srv.uuidph"); onEdited: function(value) { win.epUuid = value } }
+                            FLabel { visible: serverEditor.pV; text: "VLESS ENCRYPTION (XRAY)" }
+                            ValueField { visible: serverEditor.pV; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epEncryption; placeholder: "none"; onEdited: function(value) { win.epEncryption = value } }
 
-                            FLabel { visible: serverEditor.pT || serverEditor.pSs; text: T.s("modal.srv.password") }
-                            ValueField { visible: serverEditor.pT || serverEditor.pSs; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epPassword; placeholder: T.s("modal.srv.passwordph"); onEdited: function(value) { win.epPassword = value } }
+                            FLabel { visible: serverEditor.authProxy; text: T.s("modal.srv.username") }
+                            ValueField { visible: serverEditor.authProxy; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epUsername; onEdited: function(value) { win.epUsername = value } }
+                            FLabel { visible: serverEditor.passwordCap; text: T.s("modal.srv.password") }
+                            ValueField { visible: serverEditor.passwordCap; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epPassword; placeholder: T.s("modal.srv.passwordph"); onEdited: function(value) { win.epPassword = value } }
+
+                            FLabel { visible: win.epProtocol === "socks"; text: "SOCKS" }
+                            ChipRow { visible: win.epProtocol === "socks"; Layout.fillWidth: true; options: ["4", "4a", "5"]; current: win.epSocksVersion; onPicked: function(value) { win.epSocksVersion = value } }
+                            FLabel { visible: win.epProtocol === "naive"; text: "NaiveProxy" }
+                            ChipRow { visible: win.epProtocol === "naive"; Layout.fillWidth: true; options: ["HTTP/2", "QUIC"]; current: win.epQuic ? "QUIC" : "HTTP/2"; onPicked: function(value) { win.epQuic = value === "QUIC" } }
 
                             FLabel { visible: serverEditor.pSs; text: T.s("modal.srv.method") }
                             ChipRow { visible: serverEditor.pSs; Layout.fillWidth: true; options: win.ssMethods; current: win.epMethod; onPicked: function(value) { win.epMethod = value } }
@@ -2700,8 +902,8 @@ ApplicationWindow {
                                 Item { Layout.fillWidth: true }
                                 Toggle { Layout.alignment: Qt.AlignVCenter; checked: win.epTls; onToggled: function(value) { win.epTls = value } }
                             }
-                            FLabel { visible: serverEditor.tlsCap && win.epTls; text: "SNI" }
-                            ValueField { visible: serverEditor.tlsCap && win.epTls; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epSni; placeholder: "server name"; onEdited: function(value) { win.epSni = value } }
+                            FLabel { visible: serverEditor.sniCap; text: "SNI" }
+                            ValueField { visible: serverEditor.sniCap; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epSni; placeholder: "server name"; onEdited: function(value) { win.epSni = value } }
 
                             RowLayout {
                                 visible: serverEditor.pV; Layout.fillWidth: true
@@ -2716,12 +918,12 @@ ApplicationWindow {
                             FLabel { visible: serverEditor.pV; text: "FLOW" }
                             ChipRow { visible: serverEditor.pV; Layout.fillWidth: true; options: ["none", "xtls-rprx-vision"]; current: win.epFlow.length ? win.epFlow : "none"; onPicked: function(value) { win.epFlow = (value === "none" ? "" : value) } }
 
-                            FLabel { visible: serverEditor.tlsCap; text: T.s("modal.srv.transport") }
-                            ChipRow { visible: serverEditor.tlsCap; Layout.fillWidth: true; options: win.transports; current: win.epTransport; onPicked: function(value) { win.epTransport = value } }
-                            FLabel { visible: serverEditor.tlsCap && (win.epTransport === "ws" || win.epTransport === "xhttp"); text: "PATH" }
-                            ValueField { visible: serverEditor.tlsCap && (win.epTransport === "ws" || win.epTransport === "xhttp"); Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epPath; placeholder: "/path"; onEdited: function(value) { win.epPath = value } }
-                            FLabel { visible: serverEditor.tlsCap && win.epTransport === "ws"; text: "HOST" }
-                            ValueField { visible: serverEditor.tlsCap && win.epTransport === "ws"; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epHost; placeholder: "host header"; onEdited: function(value) { win.epHost = value } }
+                            FLabel { visible: serverEditor.transportCap; text: T.s("modal.srv.transport") }
+                            ChipRow { visible: serverEditor.transportCap; Layout.fillWidth: true; options: win.transports; current: win.epTransport; onPicked: function(value) { win.epTransport = value } }
+                            FLabel { visible: serverEditor.pathCap; text: "PATH" }
+                            ValueField { visible: serverEditor.pathCap; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epPath; placeholder: "/path"; onEdited: function(value) { win.epPath = value } }
+                            FLabel { visible: serverEditor.pathCap; text: "HOST" }
+                            ValueField { visible: serverEditor.pathCap; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epHost; placeholder: "host header"; onEdited: function(value) { win.epHost = value } }
                             FLabel { visible: serverEditor.tlsCap && win.epTransport === "grpc"; text: "SERVICE NAME" }
                             ValueField { visible: serverEditor.tlsCap && win.epTransport === "grpc"; Layout.fillWidth: true; align: TextInput.AlignLeft; text: win.epServiceName; placeholder: "grpc service"; onEdited: function(value) { win.epServiceName = value } }
 
@@ -2733,7 +935,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Rectangle {
                             visible: win.epIndex >= 0
-                            width: shareBtnRow.implicitWidth + 24; height: 38; radius: 10
+                            width: shareBtnRow.implicitWidth + 24; height: 38; radius: Theme.radius
                             color: shareBtnHover.hovered ? Theme.hover : "transparent"
                             border.width: 1; border.color: Theme.stroke
                             Row {
@@ -2746,7 +948,7 @@ ApplicationWindow {
                         }
                         Item { Layout.fillWidth: true }
                         Rectangle {
-                            width: 96; height: 38; radius: 10
+                            width: 96; height: 38; radius: Theme.radius
                             color: cancelSrvHover.hovered ? Theme.hover : "transparent"
                             border.width: 1; border.color: Theme.stroke
                             Text { anchors.centerIn: parent; text: T.s("btn.cancel"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13 }
@@ -2755,11 +957,11 @@ ApplicationWindow {
                         }
                         Item { width: 8 }
                         Rectangle {
-                            width: 124; height: 38; radius: 10
-                            readonly property bool ready: win.epAddress.length > 0
-                            color: !ready ? Theme.surfaceAlt : (saveSrvHover.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent)
+                            width: 124; height: 38; radius: Theme.radius
+                            readonly property bool ready: win.epAddress.length > 0 && (win.epServerId === "" || win.epIndex >= 0)
+                            color: !ready ? Theme.surfaceAlt : (saveSrvHover.hovered ? Theme.primaryHover : Theme.accent)
                             Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                            Text { anchors.centerIn: parent; text: win.epIndex < 0 ? T.s("misc.addbtn") : T.s("misc.savebtn"); color: parent.ready ? "white" : Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Text { anchors.centerIn: parent; text: win.epServerId === "" ? T.s("misc.addbtn") : T.s("misc.savebtn"); color: parent.ready ? Theme.primaryText : Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
                             HoverHandler { id: saveSrvHover; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: win.saveServer() }
                         }
@@ -2788,8 +990,7 @@ ApplicationWindow {
                 scale: win.shareOpen ? 1 : 0.94
                 Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
                 Behavior on scale { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                layer.enabled: true
-                layer.effect: MultiEffect { shadowEnabled: true; shadowColor: Theme.shadow; shadowBlur: 1.0; shadowVerticalOffset: 16 }
+
 
                 ColumnLayout {
                     id: shCol
@@ -2801,7 +1002,7 @@ ApplicationWindow {
 
                     Rectangle {
                         Layout.alignment: Qt.AlignHCenter
-                        width: 200; height: 200; radius: 12; color: "white"
+                        width: 200; height: 200; radius: Theme.radius; color: "white"
                         Image {
                             anchors.centerIn: parent
                             width: 176; height: 176
@@ -2831,16 +1032,16 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Rectangle {
                             Layout.fillWidth: true
-                            height: 38; radius: 10
-                            color: copyHover.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent
+                            height: 38; radius: Theme.radius
+                            color: copyHover.hovered ? Theme.primaryHover : Theme.accent
                             Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                            Text { anchors.centerIn: parent; text: T.s("btn.copylink"); color: "white"; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Text { anchors.centerIn: parent; text: T.s("btn.copylink"); color: Theme.primaryText; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
                             HoverHandler { id: copyHover; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: backend.copyToClipboard(win.shareLink) }
                         }
                         Item { width: 8 }
                         Rectangle {
-                            width: 96; height: 38; radius: 10
+                            width: 96; height: 38; radius: Theme.radius
                             color: closeShHover.hovered ? Theme.hover : "transparent"
                             border.width: 1; border.color: Theme.stroke
                             Text { anchors.centerIn: parent; text: T.s("btn.close"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13 }
@@ -2872,8 +1073,7 @@ ApplicationWindow {
                 scale: win.confirmOpen ? 1 : 0.94
                 Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
                 Behavior on scale { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                layer.enabled: true
-                layer.effect: MultiEffect { shadowEnabled: true; shadowColor: Theme.shadow; shadowBlur: 1.0; shadowVerticalOffset: 16 }
+
 
                 ColumnLayout {
                     id: cfCol
@@ -2886,7 +1086,7 @@ ApplicationWindow {
                         spacing: 12
                         Rectangle {
                             Layout.alignment: Qt.AlignTop
-                            width: 38; height: 38; radius: 19
+                            width: 38; height: 38; radius: Theme.radius
                             color: Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.15)
                             Text { anchors.centerIn: parent; text: String.fromCharCode(0xE74D); font.family: Theme.iconFamily; font.pixelSize: 16; color: Theme.red }
                         }
@@ -2901,7 +1101,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Item { Layout.fillWidth: true }
                         Rectangle {
-                            width: 100; height: 38; radius: 10
+                            width: 100; height: 38; radius: Theme.radius
                             color: cfCancelHover.hovered ? Theme.hover : "transparent"
                             border.width: 1; border.color: Theme.stroke
                             Text { anchors.centerIn: parent; text: T.s("btn.cancel"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13 }
@@ -2910,10 +1110,12 @@ ApplicationWindow {
                         }
                         Item { width: 8 }
                         Rectangle {
-                            width: 110; height: 38; radius: 10
-                            color: cfDelHover.hovered ? Qt.lighter(Theme.red, 1.1) : Theme.red
+                            width: 110; height: 38; radius: Theme.radius
+                            color: Theme.redBg
+                            border.width: 1
+                            border.color: cfDelHover.hovered ? Theme.red : Theme.stroke
                             Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                            Text { anchors.centerIn: parent; text: T.s("btn.delete"); color: "white"; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Text { anchors.centerIn: parent; text: T.s("btn.delete"); color: Theme.red; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
                             HoverHandler { id: cfDelHover; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: win.doConfirm() }
                         }
@@ -2942,8 +1144,7 @@ ApplicationWindow {
                 scale: win.ruleEditorOpen ? 1 : 0.94
                 Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
                 Behavior on scale { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                layer.enabled: true
-                layer.effect: MultiEffect { shadowEnabled: true; shadowColor: Theme.shadow; shadowBlur: 1.0; shadowVerticalOffset: 16 }
+
 
                 ColumnLayout {
                     id: reCol
@@ -2962,11 +1163,11 @@ ApplicationWindow {
                             delegate: Rectangle {
                                 required property var modelData
                                 readonly property bool sel: win.draftType === modelData
-                                width: tlabel.width + 22; height: 30; radius: 15
+                                width: tlabel.width + 22; height: 30; radius: Theme.radius
                                 color: sel ? Theme.accent : Theme.surfaceAlt
                                 border.width: 1; border.color: sel ? Theme.accent : Theme.stroke
                                 Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                                Text { id: tlabel; anchors.centerIn: parent; text: modelData; color: sel ? "white" : Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.Medium }
+                                Text { id: tlabel; anchors.centerIn: parent; text: modelData; color: sel ? Theme.primaryText : Theme.textSub; font.family: Theme.fontFamily; font.pixelSize: 12; font.weight: Font.Medium }
                                 TapHandler { onTapped: win.draftType = modelData }
                                 HoverHandler { cursorShape: Qt.PointingHandCursor }
                             }
@@ -2994,7 +1195,7 @@ ApplicationWindow {
                         Layout.topMargin: 6
                         Item { Layout.fillWidth: true }
                         Rectangle {
-                            width: 96; height: 36; radius: 10
+                            width: 96; height: 36; radius: Theme.radius
                             color: cancelHover.hovered ? Theme.hover : "transparent"
                             border.width: 1; border.color: Theme.stroke
                             Text { anchors.centerIn: parent; text: T.s("btn.cancel"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13 }
@@ -3002,11 +1203,11 @@ ApplicationWindow {
                             TapHandler { onTapped: win.ruleEditorOpen = false }
                         }
                         Rectangle {
-                            width: 116; height: 36; radius: 10
+                            width: 116; height: 36; radius: Theme.radius
                             readonly property bool ready: win.draftValue.length > 0
-                            color: !ready ? Theme.surfaceAlt : (addHover2.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent)
+                            color: !ready ? Theme.surfaceAlt : (addHover2.hovered ? Theme.primaryHover : Theme.accent)
                             Behavior on color { ColorAnimation { duration: Theme.durFast } }
-                            Text { anchors.centerIn: parent; text: T.s("btn.add"); color: parent.ready ? "white" : Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Text { anchors.centerIn: parent; text: T.s("btn.add"); color: parent.ready ? Theme.primaryText : Theme.textMuted; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
                             HoverHandler { id: addHover2; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: win.addDraftRule() }
                         }
@@ -3035,8 +1236,7 @@ ApplicationWindow {
                 scale: win.logsOpen ? 1 : 0.96
                 Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
                 Behavior on scale { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                layer.enabled: true
-                layer.effect: MultiEffect { shadowEnabled: true; shadowColor: Theme.shadow; shadowBlur: 1.0; shadowVerticalOffset: 18 }
+
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -3207,8 +1407,7 @@ ApplicationWindow {
                 scale: win.importRulesOpen ? 1 : 0.96
                 Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
                 Behavior on scale { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                layer.enabled: true
-                layer.effect: MultiEffect { shadowEnabled: true; shadowColor: Theme.shadow; shadowBlur: 1.0; shadowVerticalOffset: 18 }
+
 
                 ColumnLayout {
                     anchors.fill: parent
@@ -3279,8 +1478,8 @@ ApplicationWindow {
                         }
                         Rectangle {
                             width: 136; height: 32; radius: 9
-                            color: doImpHover.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent
-                            Text { anchors.centerIn: parent; text: T.s("btn.doimport"); color: "white"; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            color: doImpHover.hovered ? Theme.primaryHover : Theme.accent
+                            Text { anchors.centerIn: parent; text: T.s("btn.doimport"); color: Theme.primaryText; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
                             HoverHandler { id: doImpHover; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: { var n = backend.importRulesText(win.importDraft); if (n > 0) win.importRulesOpen = false } }
                         }
@@ -3309,8 +1508,7 @@ ApplicationWindow {
                 scale: win.newProfileOpen ? 1 : 0.94
                 Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
                 Behavior on scale { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-                layer.enabled: true
-                layer.effect: MultiEffect { shadowEnabled: true; shadowColor: Theme.shadow; shadowBlur: 1.0; shadowVerticalOffset: 16 }
+
 
                 ColumnLayout {
                     id: npCol
@@ -3329,7 +1527,7 @@ ApplicationWindow {
                         Layout.fillWidth: true; Layout.topMargin: 6
                         Item { Layout.fillWidth: true }
                         Rectangle {
-                            width: 96; height: 36; radius: 10
+                            width: 96; height: 36; radius: Theme.radius
                             color: cancelNPHover.hovered ? Theme.hover : "transparent"
                             border.width: 1; border.color: Theme.stroke
                             Text { anchors.centerIn: parent; text: T.s("btn.cancel"); color: Theme.text; font.family: Theme.fontFamily; font.pixelSize: 13 }
@@ -3337,9 +1535,9 @@ ApplicationWindow {
                             TapHandler { onTapped: win.newProfileOpen = false }
                         }
                         Rectangle {
-                            width: 110; height: 36; radius: 10
-                            color: createNPHover.hovered ? Qt.lighter(Theme.accent, 1.1) : Theme.accent
-                            Text { anchors.centerIn: parent; text: T.s("btn.create"); color: "white"; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            width: 110; height: 36; radius: Theme.radius
+                            color: createNPHover.hovered ? Theme.primaryHover : Theme.accent
+                            Text { anchors.centerIn: parent; text: T.s("btn.create"); color: Theme.primaryText; font.family: Theme.fontFamily; font.pixelSize: 13; font.weight: Font.DemiBold }
                             HoverHandler { id: createNPHover; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: { win.createProfile(win.newProfileName); win.newProfileOpen = false } }
                         }
@@ -3455,14 +1653,14 @@ ApplicationWindow {
                                     delegate: Rectangle {
                                         required property var modelData
                                         readonly property bool sel: T.lang === modelData.l
-                                        implicitWidth: 150; implicitHeight: 52; radius: 14
+                                        implicitWidth: 150; implicitHeight: 52; radius: Theme.radius
                                         color: sel ? Theme.accent : Theme.surfaceAlt
                                         border.width: 1; border.color: sel ? Theme.accent : Theme.stroke
                                         Behavior on color { ColorAnimation { duration: Theme.durFast } }
                                         Text {
                                             anchors.centerIn: parent
                                             text: modelData.t
-                                            color: parent.sel ? "white" : Theme.text
+                                            color: parent.sel ? Theme.primaryText : Theme.text
                                             font.family: Theme.fontFamily; font.pixelSize: 15; font.weight: Font.DemiBold
                                         }
                                         TapHandler { onTapped: T.lang = modelData.l }
@@ -3475,9 +1673,9 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Item { Layout.fillWidth: true }
                                 Rectangle {
-                                    implicitWidth: 130; implicitHeight: 42; radius: 12
+                                    implicitWidth: 130; implicitHeight: 42; radius: Theme.radius
                                     color: Theme.accent
-                                    Text { anchors.centerIn: parent; text: T.s("wiz.next"); color: "white"
+                                    Text { anchors.centerIn: parent; text: T.s("wiz.next"); color: Theme.primaryText
                                         font.family: Theme.fontFamily; font.pixelSize: 14; font.weight: Font.DemiBold }
                                     TapHandler { onTapped: win.wizardStep = 1 }
                                     HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -3506,7 +1704,7 @@ ApplicationWindow {
                             Rectangle {
                                 Layout.fillWidth: true; Layout.topMargin: 8
                                 implicitHeight: 110
-                                radius: 12
+                                radius: Theme.radius
                                 color: Theme.surfaceAlt
                                 border.width: 1; border.color: subTextInput.activeFocus ? Theme.accent : Theme.stroke
                                 Behavior on border.color { ColorAnimation { duration: Theme.durFast } }
@@ -3529,7 +1727,7 @@ ApplicationWindow {
                             RowLayout {
                                 Layout.fillWidth: true
                                 Rectangle {
-                                    implicitWidth: 100; implicitHeight: 42; radius: 12
+                                    implicitWidth: 100; implicitHeight: 42; radius: Theme.radius
                                     color: "transparent"; border.width: 1; border.color: Theme.stroke
                                     Text { anchors.centerIn: parent; text: T.s("wiz.back"); color: Theme.textSub
                                         font.family: Theme.fontFamily; font.pixelSize: 14 }
@@ -3538,7 +1736,7 @@ ApplicationWindow {
                                 }
                                 Item { Layout.fillWidth: true }
                                 Rectangle {
-                                    implicitWidth: 100; implicitHeight: 42; radius: 12
+                                    implicitWidth: 100; implicitHeight: 42; radius: Theme.radius
                                     color: "transparent"
                                     Text { anchors.centerIn: parent; text: T.s("wiz.skip"); color: Theme.textSub
                                         font.family: Theme.fontFamily; font.pixelSize: 14 }
@@ -3546,11 +1744,11 @@ ApplicationWindow {
                                     HoverHandler { cursorShape: Qt.PointingHandCursor }
                                 }
                                 Rectangle {
-                                    implicitWidth: 140; implicitHeight: 42; radius: 12
+                                    implicitWidth: 140; implicitHeight: 42; radius: Theme.radius
                                     readonly property bool active: win.wizardInput.trim().length > 0
                                     color: active ? Theme.accent : Theme.surfaceAlt
                                     border.width: active ? 0 : 1; border.color: Theme.stroke
-                                    Text { anchors.centerIn: parent; text: T.s("wiz.add"); color: parent.active ? "white" : Theme.textMuted
+                                    Text { anchors.centerIn: parent; text: T.s("wiz.add"); color: parent.active ? Theme.primaryText : Theme.textMuted
                                         font.family: Theme.fontFamily; font.pixelSize: 14; font.weight: Font.DemiBold }
                                     TapHandler { enabled: parent.active; onTapped: { wizard.submitInput(); win.wizardStep = 2 } }
                                     HoverHandler { enabled: parent.active; cursorShape: Qt.PointingHandCursor }
@@ -3583,9 +1781,9 @@ ApplicationWindow {
                             Item { Layout.fillHeight: true }
                             Rectangle {
                                 Layout.alignment: Qt.AlignHCenter
-                                implicitWidth: 170; implicitHeight: 46; radius: 13
+                                implicitWidth: 170; implicitHeight: 46; radius: Theme.radius
                                 color: Theme.accent
-                                Text { anchors.centerIn: parent; text: T.s("wiz.golet"); color: "white"
+                                Text { anchors.centerIn: parent; text: T.s("wiz.golet"); color: Theme.primaryText
                                     font.family: Theme.fontFamily; font.pixelSize: 15; font.weight: Font.DemiBold }
                                 TapHandler { onTapped: wizard.finish() }
                                 HoverHandler { cursorShape: Qt.PointingHandCursor }
@@ -3597,10 +1795,10 @@ ApplicationWindow {
                     Rectangle {
                         anchors.top: parent.top; anchors.right: parent.right
                         anchors.margins: 12
-                        width: 30; height: 30; radius: 15
+                        width: 30; height: 30; radius: Theme.radius
                         color: closeHover.hovered ? Theme.surfaceAlt : "transparent"
-                        Text { anchors.centerIn: parent; text: "✕"; color: Theme.textSub
-                            font.family: Theme.fontFamily; font.pixelSize: 14 }
+                        Text { anchors.centerIn: parent; text: String.fromCharCode(0xE711); color: Theme.textSub
+                            font.family: Theme.iconFamily; font.pixelSize: 14 }
                         HoverHandler { id: closeHover; cursorShape: Qt.PointingHandCursor }
                         TapHandler { onTapped: wizard.finish() }
                     }
@@ -3643,7 +1841,7 @@ ApplicationWindow {
                 Rectangle {
                     anchors.centerIn: parent
                     width: 380; height: 200
-                    radius: 18
+                    radius: Theme.radius
                     color: Theme.surface
                     border.width: 2; border.color: Theme.accent
                     scale: dropArea.containsDrag ? 1 : 0.92

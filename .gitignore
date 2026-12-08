@@ -14,8 +14,15 @@ dist_installer/
 # kitsune.spec и installer.iss КОММИТИМ (нужны для воспроизводимой сборки)
 !kitsune.spec
 !installer.iss
-# ядро sing-box не коммитим (большой бинарь) — тянется через core/fetch_core.py
+# Generated from verified upstream archives by core/fetch_core.py
 core/*.exe
+core/amneziawg/*.exe
+core/amneziawg/*.dll
+core/debug.log
+core/libcronet.dll
+core/xray-LICENSE
+core/mieru-LICENSE
+core/juicity-LICENSE
 # временные файлы ядра / кэш иконок
 kitsune_*.json
 kitsune_*.log

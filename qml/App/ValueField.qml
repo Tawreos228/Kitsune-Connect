@@ -14,14 +14,14 @@ Item {
     signal edited(string value)
 
     implicitWidth: fieldWidth
-    implicitHeight: 32
+    implicitHeight: 34
 
     Rectangle {
         anchors.fill: parent
-        radius: 9
-        color: tf.activeFocus ? Theme.surfaceAlt : "transparent"
+        radius: Theme.radius
+        color: Theme.input
         border.width: 1
-        border.color: tf.activeFocus ? Qt.rgba(0.04, 0.52, 1.0, 0.6)
+        border.color: tf.activeFocus ? Theme.textSub
                      : hover.hovered ? Theme.strokeHi : Theme.stroke
         Behavior on color { ColorAnimation { duration: Theme.durFast } }
         Behavior on border.color { ColorAnimation { duration: Theme.durFast } }

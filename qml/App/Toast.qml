@@ -39,7 +39,7 @@ Item {
     Rectangle {
         id: pill
         anchors.fill: parent
-        radius: 14
+        radius: Theme.radius
         color: Theme.surface
         border.width: 1
         border.color: Theme.stroke
@@ -61,8 +61,8 @@ Item {
 
             // цветной кружок-индикатор
             Rectangle {
-                width: 26; height: 26; radius: 13
-                color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.15)
+                width: 26; height: 26; radius: 6
+                color: root.kind === "success" ? Theme.greenBg : root.kind === "error" ? Theme.redBg : Theme.surfaceAlt
                 Text {
                     anchors.centerIn: parent
                     text: root.kind === "success" ? "✓" : root.kind === "error" ? "!" : "i"

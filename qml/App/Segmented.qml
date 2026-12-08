@@ -1,58 +1,63 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import App
 
-// Универсальный сегментный селектор (2-4 опции) со скользящим бегунком.
 Item {
     id: root
-    property var options: []        // ["A", "B", "C"]
+    property var options: []
     property int currentIndex: 0
     signal selected(int index)
 
-    implicitHeight: 30
-    implicitWidth: Math.max(60, options.length * 64)
-
-    readonly property real seg: width / Math.max(1, options.length)
+    implicitHeight: 34
+    implicitWidth: Math.max(64, options.length * 64)
 
     Rectangle {
         anchors.fill: parent
-        radius: height / 2
-        color: Theme.surfaceAlt
+        radius: Theme.radius
+        color: Theme.input
         border.width: 1
         border.color: Theme.stroke
+    }
 
-        Rectangle {
-            id: thumb
-            width: root.seg - 6
-            height: parent.height - 6
-            radius: height / 2
-            y: 3
-            x: 3 + root.currentIndex * root.seg
-            color: Theme.accent
-            Behavior on x { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-        }
+    Row {
+        id: segments
+        anchors.fill: parent
+        anchors.margins: 3
+        Repeater {
+            model: root.options
+            delegate: Button {
+                id: segment
+                required property int index
+                required property string modelData
+                readonly property bool active: root.currentIndex === index
+                width: segments.width / Math.max(1, root.options.length)
+                height: segments.height
+                padding: 5
+                text: modelData
+                Accessible.checkable: true
+                Accessible.checked: active
+                onClicked: root.selected(index)
 
-        Row {
-            anchors.fill: parent
-            Repeater {
-                model: root.options
-                delegate: Item {
-                    id: seg
-                    required property int index
-                    required property var modelData
-                    width: root.seg
-                    height: root.height
-                    Text {
-                        anchors.centerIn: parent
-                        text: seg.modelData
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                        color: root.currentIndex === seg.index ? "white" : Theme.textSub
-                        Behavior on color { ColorAnimation { duration: Theme.durBase } }
-                    }
-                    TapHandler { onTapped: { root.currentIndex = seg.index; root.selected(seg.index) } }
-                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                contentItem: Text {
+                    text: segment.text
+                    color: segment.active ? Theme.primaryText
+                         : segment.hovered ? Theme.text : Theme.textSub
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
                 }
+
+                background: Rectangle {
+                    radius: Theme.radius - 3
+                    color: segment.active ? Theme.primary : segment.hovered ? Theme.hover : "transparent"
+                    border.width: segment.visualFocus ? 1 : 0
+                    border.color: segment.active ? Theme.primaryText : Theme.textSub
+                }
+
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
         }
     }

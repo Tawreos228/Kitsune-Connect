@@ -1,57 +1,78 @@
 pragma Singleton
 import QtQuick
 
-// Тема: dark / light / kitsune. `scheme` — единственный переключатель.
-// dark оставлен как производный флаг для совместимости (kitsune — тоже тёмная база).
 QtObject {
-    property string scheme: "dark"            // "dark" | "light" | "kitsune"
+    property string scheme: "dark"
     readonly property bool dark: scheme !== "light"
     readonly property bool kitsune: scheme === "kitsune"
 
-    // --- surfaces ---
-    readonly property color bg:         kitsune ? "#1A1220" : dark ? "#15171C" : "#FFFFFF"
-    readonly property color sidebar:    kitsune ? "#140E1C" : dark ? "#0F1115" : "#F5F6F8"
-    readonly property color surface:    kitsune ? "#241A30" : dark ? "#1D2026" : "#FFFFFF"
-    readonly property color surfaceAlt: kitsune ? "#322543" : dark ? "#272B33" : "#EDEFF2"
-    readonly property color stroke:     kitsune ? Qt.rgba(1, 1, 1, 0.09) : dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.09)
-    readonly property color strokeHi:   kitsune ? Qt.rgba(1, 1, 1, 0.18) : dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.18)
-    readonly property color shadow:     kitsune ? Qt.rgba(0, 0, 0, 0.60) : dark ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(0, 0, 0, 0.14)
-    readonly property color hover:      kitsune ? "#2C2139" : dark ? "#212429" : "#F0F1F4"
-    readonly property color ringIdle:   dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.12)
-    readonly property color waveIdle:   dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.14)
+    property color bg: kitsune ? "#1A1220" : dark ? "#101216" : "#F7F8FA"
+    property color sidebar: kitsune ? "#140E1C" : dark ? "#111315" : "#FFFFFF"
+    property color surface: kitsune ? "#241A30" : dark ? "#191C22" : "#FFFFFF"
+    property color surfaceAlt: kitsune ? "#322543" : dark ? "#24272B" : "#F3F5F7"
+    property color input: kitsune ? "#21172B" : dark ? "#191B1E" : "#FFFFFF"
+    property color hover: kitsune ? "#2C2139" : dark ? "#23262A" : "#F4F6F8"
+    property color stroke: kitsune ? "#3C2E48" : dark ? "#303338" : "#E3E6EB"
+    property color line: kitsune ? "#31233B" : dark ? "#26292D" : "#EDF0F3"
+    property color strokeHi: kitsune ? "#604C71" : dark ? "#49515C" : "#BAC2CE"
+    property color shadow: Qt.rgba(0, 0, 0, dark ? 0.48 : 0.14)
 
-    // --- accents ---
-    readonly property color accent:     kitsune ? "#FF7A2F" : "#0A84FF"
-    readonly property color accentSoft: kitsune ? Qt.rgba(1.0, 0.48, 0.18, 0.18)
-                                       : dark ? Qt.rgba(0.04, 0.52, 1.0, 0.20) : Qt.rgba(0.04, 0.52, 1.0, 0.12)
-    readonly property color teal:       kitsune ? "#C77DFF" : dark ? "#2BD4C9" : "#0FB5AE"
-    readonly property color green:      kitsune ? "#3DDC97" : dark ? "#30D158" : "#34C759"
-    readonly property color amber:      dark ? "#FFD60A" : "#FF9F0A"
-    readonly property color red:        dark ? "#FF453A" : "#FF3B30"
+    property color text: kitsune ? "#FFF7FF" : dark ? "#F0F0F0" : "#15171C"
+    property color textSub: kitsune ? "#CBBBD5" : dark ? "#A4ADBA" : "#626976"
+    property color textMuted: kitsune ? "#AD98BB" : dark ? "#8A93A3" : "#687385"
 
-    // --- кольцо подключения (стопы градиента + свечение) ---
-    readonly property color ringA:      kitsune ? "#FF7A2F" : dark ? "#3473B8" : "#0A84FF"
-    readonly property color ringB:      kitsune ? "#FF4D6D" : dark ? "#2A8F8F" : "#1FC7C2"
-    readonly property color ringC:      kitsune ? "#9B5CFF" : dark ? "#3473B8" : "#34C759"
-    readonly property color glowOn:     kitsune ? "#FF7A2F" : dark ? "#2A8F8F" : "#34C759"
+    property color primary: kitsune ? "#FF7A2F" : dark ? "#EEEEEE" : "#111111"
+    property color primaryText: kitsune ? "#291222" : dark ? "#17191B" : "#FFFFFF"
+    property color primaryHover: kitsune ? "#FF9A5F" : dark ? "#D5D8DC" : "#30343A"
+    readonly property color accent: primary
+    property color accentSoft: kitsune ? "#462A38" : surfaceAlt
 
-    // --- text ---
-    readonly property color text:       kitsune ? Qt.rgba(1, 0.97, 1, 0.96) : dark ? Qt.rgba(1, 1, 1, 0.95) : "#1C1C1E"
-    readonly property color textSub:    kitsune ? Qt.rgba(0.95, 0.90, 0.98, 0.62) : dark ? Qt.rgba(0.92, 0.92, 0.96, 0.60) : Qt.rgba(0.235, 0.235, 0.262, 0.62)
-    readonly property color textMuted:  kitsune ? Qt.rgba(0.95, 0.90, 0.98, 0.32) : dark ? Qt.rgba(0.92, 0.92, 0.96, 0.30) : Qt.rgba(0.235, 0.235, 0.262, 0.34)
+    property color green: kitsune ? "#7CE3B4" : dark ? "#A4C8B5" : "#32694F"
+    property color greenBg: kitsune ? "#263F39" : dark ? "#23322B" : "#E7F1EA"
+    property color amber: kitsune ? "#FFD096" : dark ? "#D8C094" : "#816023"
+    property color amberBg: kitsune ? "#422D31" : dark ? "#332D24" : "#F7F0E2"
+    property color red: kitsune ? "#FFAABD" : dark ? "#E0A1A1" : "#A33939"
+    property color redBg: kitsune ? "#462737" : dark ? "#38282B" : "#FAEAEA"
+    readonly property color teal: kitsune ? "#C77DFF" : green
+    readonly property color waveIdle: strokeHi
 
-    // --- metrics ---
-    readonly property int radius:    13
-    readonly property int radiusLg:  20
-    readonly property int gap:       12
-    readonly property int pad:       28
-
-    // --- type ---
-    readonly property string fontFamily: "Segoe UI Variable Display"
-    readonly property string iconFamily: "Segoe Fluent Icons"
-
-    // --- motion ---
+    readonly property int radius: 8
+    readonly property int radiusLg: 12
+    readonly property int gap: 12
+    readonly property int pad: 28
+    readonly property string fontFamily: "Segoe UI"
+    readonly property string iconFamily: Qt.fontFamilies().indexOf("Segoe Fluent Icons") >= 0
+        ? "Segoe Fluent Icons" : "Segoe MDL2 Assets"
     readonly property int durFast: 130
-    readonly property int durBase: 240
-    readonly property int durSlow: 380
+    readonly property int durBase: 180
+    readonly property int durSlow: 260
+
+    component PaletteMotion: ColorAnimation {
+        duration: 230
+        easing.type: Easing.InOutCubic
+    }
+
+    Behavior on bg { PaletteMotion {} }
+    Behavior on sidebar { PaletteMotion {} }
+    Behavior on surface { PaletteMotion {} }
+    Behavior on surfaceAlt { PaletteMotion {} }
+    Behavior on input { PaletteMotion {} }
+    Behavior on hover { PaletteMotion {} }
+    Behavior on stroke { PaletteMotion {} }
+    Behavior on line { PaletteMotion {} }
+    Behavior on strokeHi { PaletteMotion {} }
+    Behavior on shadow { PaletteMotion {} }
+    Behavior on text { PaletteMotion {} }
+    Behavior on textSub { PaletteMotion {} }
+    Behavior on textMuted { PaletteMotion {} }
+    Behavior on primary { PaletteMotion {} }
+    Behavior on primaryText { PaletteMotion {} }
+    Behavior on primaryHover { PaletteMotion {} }
+    Behavior on accentSoft { PaletteMotion {} }
+    Behavior on green { PaletteMotion {} }
+    Behavior on greenBg { PaletteMotion {} }
+    Behavior on amber { PaletteMotion {} }
+    Behavior on amberBg { PaletteMotion {} }
+    Behavior on red { PaletteMotion {} }
+    Behavior on redBg { PaletteMotion {} }
 }

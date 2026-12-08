@@ -8,10 +8,10 @@ Rectangle {
     property bool capturing: false
     implicitWidth: 150
     implicitHeight: 32
-    radius: 8
-    color: capturing ? Theme.accentSoft : Theme.surfaceAlt
+    radius: Theme.radius
+    color: capturing ? Theme.surfaceAlt : Theme.input
     border.width: 1
-    border.color: capturing ? Qt.rgba(0.04, 0.52, 1.0, 0.6) : Theme.stroke
+    border.color: capturing ? Theme.textSub : Theme.stroke
     Behavior on color { ColorAnimation { duration: Theme.durFast } }
 
     Text {

@@ -9,7 +9,7 @@
 [![Download](https://img.shields.io/badge/download-latest_release-FF7A2F?style=for-the-badge)](../../releases/latest)
 [![Telegram](https://img.shields.io/badge/Telegram-@KitsuneConnect-229ED9?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/KitsuneConnect)
 
-[![sing-box](https://img.shields.io/badge/engine-sing--box_1.13-FF7A2F)](https://github.com/SagerNet/sing-box)
+[![sing-box](https://img.shields.io/badge/engine-sing--box_1.14.8-FF7A2F)](https://github.com/SagerNet/sing-box/releases/tag/v1.14.8)
 [![Qt](https://img.shields.io/badge/UI-PySide6_%2F_QML-0A84FF)](https://doc.qt.io/qtforpython-6/)
 [![Languages](https://img.shields.io/badge/i18n-RU%20%2F%20EN-blueviolet)](#)
 [![License](https://img.shields.io/badge/license-MIT-green)](#license)
@@ -48,7 +48,9 @@
 - **WireGuard** &middot; 1.13 endpoint schema
 - **AmneziaWG** &middot; via bundled `amneziawg.exe` (Wintun TUN), AWG 1.5/2.0 fields
 - **Subscriptions** &middot; URI-list, base64, Clash/Mihomo YAML
-- **Transports** &middot; tcp / ws / grpc / httpupgrade / **xhttp**
+- **Additional profiles** &middot; AnyTLS, NaiveProxy, SOCKS and HTTP CONNECT with direct input, plus standalone sing-box JSON profiles.
+- **VPN and proxy imports** &middot; OpenVPN `.ovpn`, MASQUE links and Xray JSON, Tailscale exit nodes via sing-box JSON, current-user Windows IKEv2, and Mieru and Juicity share links. See [protocol compatibility](docs/PROTOCOLS.md) for import requirements and verification results.
+- **Transports** &middot; TCP / WebSocket / gRPC / HTTPUpgrade, plus XHTTP and VLESS Encryption through Xray.
 
 #### 🧭 &nbsp;Routing
 
@@ -64,9 +66,9 @@
 
 #### 🛡️ &nbsp;Safety
 
-- **Kill-switch** &middot; Windows Firewall blocks all outbound on drop
-- **Auto-reconnect** &middot; 5-attempt watchdog with intent detection
-- **Health-check** &middot; every server validated by `sing-box check`
+- **Kill-switch** &middot; Windows Firewall blocks outbound traffic after a detected drop, until manually released or the app exits
+- **Auto-reconnect** &middot; up to five retries when the firewall block is inactive
+- **Health-check** &middot; connection status follows a request through sing-box or an AmneziaWG peer handshake
 - **Leak-aware DNS** &middot; hijack-dns + remote DoH via tunnel
 - **No leftovers** &middot; targeted cleanup on start (only our own settings)
 
@@ -97,10 +99,10 @@ The installer detects your Windows language and offers RU/EN mode.
 #### Portable way
 
 Download `Kitsune-portable.zip`, unpack anywhere, run `Kitsune.exe`. That's it.
-No registry writes outside of the Windows Run key (only if you enable autostart yourself).
+Proxy mode saves and restores the current Windows proxy settings. Autostart uses the Windows Run key.
 
-> **TUN mode requires admin** — the app requests UAC elevation when you first connect
-> in TUN mode. Proxy mode works fine without admin.
+> TUN, AmneziaWG, and the kill switch require administrator rights. Kitsune asks
+> for elevation when connecting from a regular process. Proxy mode can run without elevation.
 
 ---
 
@@ -193,7 +195,7 @@ Most Windows VPN clients are either ugly (`v2rayN`), heavy (Electron-based ~150 
 or locked to a single configuration that's hard to bend. Kitsune trades nothing:
 
 - Native **PySide6 + QML** &mdash; instant startup, real OS integration, no Chromium overhead.
-- **Same routing engine** as the big players &mdash; full protocol coverage of sing-box.
+- **sing-box routing** &middot; supported profiles use the bundled core.
 - **No telemetry. No accounts. No ads.** Bring your own server, keep your traffic.
 
 ---
@@ -201,36 +203,51 @@ or locked to a single configuration that's hard to bend. Kitsune trades nothing:
 ## Architecture
 
 ```
-qml/App/    — UI (PySide6 + QtQuick.Controls.Basic)
-app.py      — Backend (state machine, slots, signals, system glue)
-engine.py   — sing-box wrapper (config-gen, Core lifecycle, Clash API)
-core/       — sing-box binaries + bundled rule-sets
-assets/     — icon and tray frames
+app.py                  Windows entry point
+qml/App/Main.qml        Window composition, shared UI state, and dialogs
+qml/App/layouts/        Navigation and layout components
+qml/App/pages/          Dashboard, locations, routing, and settings
+qml/App/shared/         Reusable interface elements
+kitsune/desktop/        Bootstrap, tray and hotkeys, QML bridge, notifications
+kitsune/modules/        Profiles, subscriptions, config import, VPN runtimes
+kitsune/shared/         Resource paths and Windows adapters
+core/                   VPN binaries, rule sets, and the download script
+assets/                 App logo, tray frames, and flags
+tests/                  Regression tests
 ```
 
-The Backend is a single `QObject` with ~50 slots exposed to QML and full thread-safe
-signal plumbing. HTTP calls, app scanning, server validation — all run in background
-threads; results delivered via queued signals.
+QML pages use the `Backend` QObject in `kitsune/desktop/backend.py`. Keep Qt signals,
+slots, and application state there. Put profile parsing, configuration generation,
+and network operations in the relevant module under `kitsune/modules/`. Put shared
+Windows and filesystem integration in `kitsune/shared/`.
+
+The source and packaged versions use the same resource layout for `qml/`,
+`assets/`, and `core/`. Run the regression tests with
+`python -m unittest discover -s tests`.
 
 ---
 
 ## Build from source
 
-Requires Python 3.11+ and PySide6.
+Use 64-bit Python 3.14 on Windows to match the tested build environment.
 
-```bash
+```powershell
 git clone https://github.com/Tawreos228/Kitsune-Connect
 cd Kitsune-Connect
-python -m pip install PySide6 segno Pillow pyinstaller
-python core/fetch_core.py        # downloads official sing-box.exe
-python app.py                    # run in dev mode
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+.venv\Scripts\python.exe -m core.fetch_core --with-awg
+.venv\Scripts\python.exe app.py
 ```
 
-**Build distributable:**
+The core download verifies the pinned SHA-256 hashes for sing-box 1.14.8, Xray 26.11.9, Mieru 3.40.0, Juicity 0.5.0 and the optional AmneziaWG 2.0.1 backend. NaiveProxy uses the Cronet library from the sing-box release. The AmneziaWG step reads the three required binaries from the official MSI without installing it. Omit `--with-awg` to skip the AmneziaWG download.
 
-```bash
-python -m PyInstaller kitsune.spec --noconfirm   # → dist/Kitsune/
-iscc.exe installer.iss                            # → dist_installer/KitsuneSetup.exe
+To package the Windows x64 release, install Inno Setup 6 and run:
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+.venv\Scripts\python.exe -m PyInstaller kitsune.spec --noconfirm
+iscc.exe installer.iss
 ```
 
 The `.spec` aggressively excludes unused Qt modules (drops ~260 MB from the bundle,
@@ -245,8 +262,7 @@ Being honest about scope:
 - **Windows only.** No macOS/Linux/mobile builds. The engine is cross-platform but the
   UAC, system proxy, and firewall integration is Windows-specific.
 - **No built-in server store.** Bring your own VLESS/VMess/etc. servers.
-- **Some exotic protocols** (mieru, juicity, AmneziaWG with custom obfuscation) need
-  more work on the UI side and aren't exposed yet.
+- **Additional profiles and transports** &middot; see [protocol compatibility](docs/PROTOCOLS.md).
 - **The exe is not code-signed.** Windows SmartScreen will warn on first run — click
   "More info → Run anyway". A signed release is on the roadmap.
 
@@ -277,7 +293,7 @@ exotic-protocols list shortens.
 
 ## License
 
-MIT. Use it, fork it, ship it. The sing-box engine carries its own license — see its repo.
+Kitsune's code is MIT-licensed. Bundled components retain their own licenses. [Third-party notices and source links](docs/THIRD_PARTY.md).
 
 ---
 

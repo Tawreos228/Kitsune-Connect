@@ -17,7 +17,7 @@ Flow {
             readonly property bool sel: root.current === modelData
             width: t.width + 24
             height: 30
-            radius: 15
+            radius: Theme.radius
             color: chip.sel ? Theme.accent : Theme.surfaceAlt
             border.width: 1
             border.color: chip.sel ? Theme.accent : Theme.stroke
@@ -26,7 +26,7 @@ Flow {
                 id: t
                 anchors.centerIn: parent
                 text: chip.modelData
-                color: chip.sel ? "white" : Theme.textSub
+                color: chip.sel ? Theme.primaryText : Theme.textSub
                 font.family: Theme.fontFamily
                 font.pixelSize: 12
                 font.weight: Font.Medium

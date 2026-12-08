@@ -1,21 +1,20 @@
 # Kitsune — БИБА (мастер-контекст для продолжения после сжатия)
 
 > Команда пользователя **«обнови бибу»** = обновить ЭТОТ файл (docs/DEV_NOTES.md) актуальным состоянием.
-> Это авторитетный документ. Источник правды — код (`app.py`, `qml/App/*`, `engine.py`).
+> Текущая [структура проекта](../README.md#architecture) описана в README. Ниже сохранены заметки о разработке.
 > Старый `…/nekobox-ui/HANDOFF.md` — УСТАРЕЛ (там старый план C++-форка); актуальное — здесь.
 
 ## 0. TL;DR
 Проект **Kitsune Connect** — десктоп VPN-клиент (Windows). Репозиторий **github.com/Tawreos228/Kitsune-Connect**.
 Локально: `C:\Users\danii\Documents\KitsuneVPN` (папку пока не переименовываем).
-- **UI:** PySide6 + QML (Qt Quick) — готов и отполирован (эппловский стиль, анимации, 3 темы).
-- **Движок:** Python (`engine.py`) управляет **ядром sing-box** как отдельным процессом.
+- **UI:** PySide6 + QML (Qt Quick). Навигация в `qml/App/layouts`, страницы в `qml/App/pages`, общие компоненты в `qml/App/shared`.
+- **Движок:** `kitsune/modules/tunnel.py` управляет **ядром sing-box** как отдельным процессом.
   Используется **официальный `core/sing-box.exe`** (upstream SagerNet/sing-box, v1.13.12+).
   Раньше пробовали `nekobox_core.exe` (форк MatsuriDayo) ради дополнительных протоколов
   (Naive/Tailscale/ShadowTLS), но эти теги уже в upstream-сборке, плюс кнопка «Update
   sing-box» в UI обновляла только sing-box.exe (а runtime запускался на nekobox) — был
   рассинхрон. С v0.4.0 — только upstream, всё совпадает с тем что показывает UI.
-- Сейчас UI работает на **моковом** `Backend` (в app.py). `engine.py` уже умеет генерить конфиг/валидировать/
-  запускать-останавливать ядро, но **ещё НЕ связан с Backend** (это след. шаг).
+- UI подключён к `Backend` в `kitsune/desktop/backend.py`. Для запуска из исходников используется `python app.py`.
 
 ## 1. ПРАВИЛА/ТРЕБОВАНИЯ пользователя (соблюдать!)
 - **Панель логов — СКРЫТА.** В обычном виде клиента её не должно быть видно. Открывается ТОЛЬКО отдельной
@@ -23,7 +22,7 @@
 - Проект «чисто свой», **без брендинга NekoBox** в UI/репо и без атрибуции (в т.ч. без "Claude" в коммитах).
   (Использование их core-бинаря как процесса — это технический выбор движка, не брендинг.)
 - Общение по-русски. По одной задаче за раз. После правок: smoke-тест → скриншот → перезапуск → краткий отчёт.
-- Эстетика: сдержанный Apple, мягкие цвета в тёмной теме (кольцо не должно «бить в глаза»).
+- Эстетика складского PWA: нейтральные поверхности, контрастное основное действие, цвет для статусов, одинаковая плотность в светлой и тёмной темах.
 - Честность: где паритет с NekoBox, где наши добавки, где ещё не сделано.
 
 ## 2. Решения и ПОЧЕМУ
@@ -35,7 +34,7 @@
   vless-encryption), которых нет в официальном sing-box. Дёргать как отдельный процесс — лицензионно чисто.
 
 ## 3. Стек / запуск / команды
-- PySide6 6.11 / Qt 6.11, Python 3.14. QtQuick.Controls **Basic**. Шрифты: Segoe UI Variable / Segoe Fluent Icons.
+- PySide6 6.11 / Qt 6.11, Python 3.14. QtQuick.Controls **Basic**. Шрифты: Segoe UI и Segoe Fluent Icons с резервным Segoe MDL2 Assets.
 - Зависимости: PySide6, segno (QR), Pillow (gen_icon).
 - Ядро: `python core/fetch_core.py` тянет официальный sing-box; для патченого — положить `nekobox_core.exe` в `core/`
   (берётся из установленного NekoBox: `%AppData%\NekoBox\nekobox_core.exe`). `core/*.exe` в .gitignore (не коммитим).
@@ -51,7 +50,7 @@
 - **engine.py:** РЕАЛЬНЫЙ движок (готов, но не подключён к Backend): `core_cmd()` (авто-выбор nekobox_core/sing-box),
   `build_outbound`/`gen_config` (vless/vmess/trojan/ss + TLS/Reality/uTLS + transport ws/grpc/httpupgrade + mixed inbound + route),
   `check_config` (sing-box check), `port_listening`, класс `Core` (start/stop/running). Проверено: ядро стартует, порт 2080 поднимается.
-- **qml/App/**: Main.qml (окно/страницы/модалки), Theme.qml (singleton, scheme dark/light/kitsune),
+- **qml/App/**: Main.qml собирает окно и диалоги, `layouts/` содержит навигацию, `pages/` содержит экраны, `shared/` содержит общие элементы. Theme.qml хранит палитры dark/light/kitsune.
   ConnectButton, ServerCard, Waveform, ModeSwitch, Segmented, Toggle, ThemeToggle, IconButton, ValueField,
   ChipRow, SettingRow, HotkeyField, Toast; qmldir.
 - **assets/**: icon.png/.ico + tray/f00..f13.png (анимация китсунэ: f00 выглянул=подключено, f13 спрятан=отключено).

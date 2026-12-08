@@ -7,16 +7,38 @@
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules, collect_data_files
 
-ROOT = Path(".").resolve()
+ROOT = Path(SPECPATH).resolve()
+
+CORE_FILES = {
+    "core/sing-box.exe": "core",
+    "core/libcronet.dll": "core",
+    "core/xray.exe": "core",
+    "core/xray-LICENSE": "core",
+    "core/mieru.exe": "core",
+    "core/mieru-LICENSE": "core",
+    "core/juicity-client.exe": "core",
+    "core/juicity-LICENSE": "core",
+    "core/amneziawg/amneziawg.exe": "core/amneziawg",
+    "core/amneziawg/awg.exe": "core/amneziawg",
+    "core/amneziawg/wintun.dll": "core/amneziawg",
+}
+missing_cores = [name for name in CORE_FILES if not (ROOT / name).is_file()]
+if missing_cores:
+    raise SystemExit(
+        "Missing core files: " + ", ".join(missing_cores)
+        + ". Run python -m core.fetch_core --with-awg before packaging."
+    )
 
 # Данные, которые надо положить рядом с exe
 datas = [
+    (str(ROOT / "LICENSE"), "licenses"),
+    (str(ROOT / "docs" / "THIRD_PARTY.md"), "licenses"),
+    (str(ROOT / "docs" / "licenses"), "licenses"),
     (str(ROOT / "qml"), "qml"),                              # все QML файлы и qmldir
     (str(ROOT / "assets"), "assets"),                         # иконки, кадры трея
     (str(ROOT / "core" / "rulesets"), "core/rulesets"),       # bundled .srs
-    (str(ROOT / "core" / "sing-box.exe"), "core"),            # официальный sing-box (upstream)
-    (str(ROOT / "core" / "amneziawg"), "core/amneziawg"),     # AmneziaWG tunnel daemon (amneziawg.exe + awg.exe + wintun.dll)
 ]
+datas += [(str(ROOT / name), destination) for name, destination in CORE_FILES.items()]
 
 # Hidden imports — PyInstaller часто пропускает Qt-плагины и quick controls
 hiddenimports = [
@@ -28,7 +50,7 @@ hiddenimports = [
     "PySide6.QtNetwork",
     "segno",
 ]
-# PyYAML: late import в engine.parse_clash_proxies. Без явного collect_submodules
+# PyYAML: late import в config_imports.parse_clash_proxies. Без явного collect_submodules
 # PyInstaller подтянет только _yaml.pyd (нативный) без yaml/__init__.py — import упадёт.
 hiddenimports += collect_submodules("yaml")
 datas += collect_data_files("yaml")
@@ -87,7 +109,7 @@ def _excluded_binary(name):
 
 
 a = Analysis(
-    ["app.py"],
+    [str(ROOT / "app.py")],
     pathex=[str(ROOT)],
     binaries=[],
     datas=datas,

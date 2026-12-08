@@ -1,7 +1,7 @@
 import QtQuick
 import App
 
-// Круглая иконочная кнопка. spinning -> иконка крутится (для индикации замера пинга).
+// spinning animates the icon while its operation is running.
 Item {
     id: root
     property string glyph: ""
@@ -14,12 +14,12 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        radius: width / 2
+        radius: Theme.radius
         color: tap.pressed ? Theme.surfaceAlt : hover.hovered ? Theme.hover : Theme.surface
         border.width: 1
         border.color: Theme.stroke
         Behavior on color { ColorAnimation { duration: Theme.durFast } }
-        scale: tap.pressed ? 0.92 : 1.0
+        scale: tap.pressed ? 0.97 : 1.0
         Behavior on scale { NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic } }
 
         Text {

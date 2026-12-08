@@ -1,219 +1,73 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import App
 
-// Переключатель темы: солнце ↔ луна ↔ (лиса, если разблокирована пасхалкой 5 тапов по логотипу).
-// Локально про unlock не знает — читает win.themeUnlocked (свойство Main.qml).
 Item {
     id: root
-    // ширина: 62 закрыто (2 позиции) → 94 открыто (3 позиции)
-    implicitWidth: unlocked ? 94 : 62
-    implicitHeight: 30
+    property bool unlocked: false
+    property bool compact: false
+    readonly property string scheme: Theme.scheme
+    readonly property var choices: unlocked ? ["light", "dark", "kitsune"] : ["light", "dark"]
+    readonly property string nextScheme: choices[(choices.indexOf(scheme) + 1) % choices.length]
+    implicitWidth: compact ? 37 : choices.length * 31 + 6
+    implicitHeight: 34
 
-    readonly property bool unlocked: (typeof win !== "undefined" && win) ? win.themeUnlocked : false
-    readonly property string scheme: Theme.scheme   // "light" | "dark" | "kitsune"
-
-    Behavior on implicitWidth { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutCubic } }
-
-    // три якорные позиции для бегунка
-    readonly property int posLight:   3
-    readonly property int posDark:    unlocked ? (width / 2 - 12) : (width - 24 - 3)
-    readonly property int posKitsune: width - 24 - 3
-
-    function cycle() {
-        if (Theme.scheme === "light") Theme.scheme = "dark"
-        else if (Theme.scheme === "dark") Theme.scheme = unlocked ? "kitsune" : "light"
-        else /* kitsune */ Theme.scheme = "light"
+    Rectangle {
+        anchors.fill: parent
+        radius: Theme.radius
+        color: Theme.input
+        border.width: 1
+        border.color: Theme.stroke
     }
 
     Rectangle {
-        id: track
-        anchors.fill: parent
-        radius: height / 2
-        color: root.scheme === "kitsune" ? "#3A1B4F"
-             : root.scheme === "dark"    ? "#2A3156"
-             :                              "#9FD0F5"
-        Behavior on color { ColorAnimation { duration: Theme.durBase } }
+        x: 3 + (root.compact ? 0 : Math.max(0, root.choices.indexOf(root.scheme)) * 31)
+        anchors.verticalCenter: parent.verticalCenter
+        width: 31
+        height: 28
+        radius: Theme.radius - 3
+        color: Theme.primary
+        Behavior on x { NumberAnimation { duration: 230; easing.type: Easing.OutCubic } }
+    }
 
-        // звёзды (видны на тёмных схемах)
+    Row {
+        anchors.centerIn: parent
         Repeater {
-            model: 3
-            delegate: Rectangle {
-                required property int index
-                width: 2.5; height: 2.5; radius: 1.25
-                color: root.scheme === "kitsune" ? "#FFD9A8" : "white"
-                opacity: root.scheme !== "light" ? 0.9 : 0
-                Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-                x: [13, 19, 15][index]
-                y: [9, 17, 22][index]
-            }
-        }
+            model: root.compact ? [root.scheme] : root.choices
+            delegate: ToolButton {
+                id: option
+                required property string modelData
+                readonly property bool active: root.scheme === modelData
+                width: 31
+                height: 28
+                text: T.s("theme." + (root.compact ? root.nextScheme : modelData))
+                Accessible.checkable: !root.compact
+                Accessible.checked: !root.compact && active
+                ToolTip.visible: hovered
+                ToolTip.delay: 450
+                ToolTip.text: text
+                onClicked: Theme.scheme = root.compact ? root.nextScheme : modelData
 
-        // мягкое мерцание под бегунком в режиме «Китсунэ»
-        Rectangle {
-            anchors.fill: parent
-            radius: parent.radius
-            color: "transparent"
-            border.color: "#FF7A2F"
-            border.width: 1
-            opacity: root.scheme === "kitsune" ? 0.45 : 0
-            Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-        }
-    }
-
-    // бегунок
-    Item {
-        id: thumb
-        width: 24; height: 24
-        y: 3
-        x: root.scheme === "light"   ? root.posLight
-         : root.scheme === "kitsune" ? root.posKitsune
-         :                              root.posDark
-        Behavior on x { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutBack } }
-
-        // ── солнце: лучи + жёлтый круг ──────────────────────────────
-        Item {
-            id: sunWrap
-            anchors.fill: parent
-            opacity: root.scheme === "light" ? 1 : 0
-            scale:   root.scheme === "light" ? 1 : 0.3
-            visible: opacity > 0.01
-            Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-            Behavior on scale   { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutBack } }
-            Repeater {
-                model: 8
-                delegate: Item {
-                    required property int index
-                    anchors.centerIn: parent
-                    width: 24; height: 24
-                    rotation: index * 45
-                    Rectangle {
-                        width: 2.5; height: 4; radius: 1.25
-                        color: "#FFD15C"
-                        x: parent.width / 2 - width / 2
-                        y: -4.5
-                    }
+                contentItem: Text {
+                    text: option.modelData === "kitsune" ? "🦊"
+                        : String.fromCharCode(option.modelData === "light" ? 0xE706 : 0xE708)
+                    font.family: option.modelData === "kitsune" ? "Segoe UI Emoji" : Theme.iconFamily
+                    font.pixelSize: 16
+                    color: option.active ? Theme.primaryText : Theme.textSub
+                    Behavior on color { ColorAnimation { duration: Theme.durFast } }
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
                 }
-            }
-            Rectangle { anchors.fill: parent; radius: width / 2; color: "#FFD15C" }
-        }
 
-        // ── луна: серый круг + «прикус» цвета неба ──────────────────
-        Item {
-            id: moonWrap
-            anchors.fill: parent
-            opacity: root.scheme === "dark" ? 1 : 0
-            visible: opacity > 0.01
-            Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-            Rectangle { anchors.fill: parent; radius: width / 2; color: "#E6EAF5" }
-            Rectangle {
-                width: 24; height: 24; radius: 12
-                color: track.color
-                x: 8; y: -7
-                Behavior on color { ColorAnimation { duration: Theme.durBase } }
-            }
-        }
-
-        // ── лиса: морда из примитивов ───────────────────────────────
-        Item {
-            id: foxWrap
-            anchors.fill: parent
-            opacity: root.scheme === "kitsune" ? 1 : 0
-            scale:   root.scheme === "kitsune" ? 1 : 0.4
-            visible: opacity > 0.01
-            Behavior on opacity { NumberAnimation { duration: Theme.durBase } }
-            Behavior on scale   { NumberAnimation { duration: Theme.durBase; easing.type: Easing.OutBack } }
-
-            Canvas {
-                id: foxCanvas
-                anchors.fill: parent
-                antialiasing: true
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    var orange = "#FF7A2F"
-                    var pink   = "#FFB1A8"
-                    var white  = "#FFF1E0"
-                    var black  = "#15171C"
-
-                    // Большие острые уши — главный признак лисы.
-                    // Каждое ухо: от вершины снаружи к внутреннему углу у глаза.
-                    ctx.fillStyle = orange
-                    ctx.beginPath()
-                    ctx.moveTo(1, 1); ctx.lineTo(10, 9); ctx.lineTo(1, 10)
-                    ctx.closePath(); ctx.fill()
-                    ctx.beginPath()
-                    ctx.moveTo(23, 1); ctx.lineTo(14, 9); ctx.lineTo(23, 10)
-                    ctx.closePath(); ctx.fill()
-
-                    // Морда — треугольник с пиком вниз (а не круг, как у собаки).
-                    ctx.beginPath()
-                    ctx.moveTo(1, 9)
-                    ctx.lineTo(23, 9)
-                    ctx.bezierCurveTo(22, 18, 17, 23, 12, 23)
-                    ctx.bezierCurveTo(7, 23, 2, 18, 1, 9)
-                    ctx.closePath(); ctx.fill()
-
-                    // Розовые внутренние уши.
-                    ctx.fillStyle = pink
-                    ctx.beginPath()
-                    ctx.moveTo(3, 3); ctx.lineTo(8.5, 8); ctx.lineTo(3, 8.5)
-                    ctx.closePath(); ctx.fill()
-                    ctx.beginPath()
-                    ctx.moveTo(21, 3); ctx.lineTo(15.5, 8); ctx.lineTo(21, 8.5)
-                    ctx.closePath(); ctx.fill()
-
-                    // Светлая «маска» — от середины лица к подбородку (треугольная, под цвет морды).
-                    ctx.fillStyle = white
-                    ctx.beginPath()
-                    ctx.moveTo(5, 13)
-                    ctx.lineTo(19, 13)
-                    ctx.bezierCurveTo(18, 19, 14, 23, 12, 23)
-                    ctx.bezierCurveTo(10, 23, 6, 19, 5, 13)
-                    ctx.closePath(); ctx.fill()
-
-                    // Узкие тёмные глаза — в оранжевой зоне над маской.
-                    ctx.fillStyle = black
-                    ctx.beginPath(); ctx.arc(8, 11.5, 1.4, 0, 6.283); ctx.fill()
-                    ctx.beginPath(); ctx.arc(16, 11.5, 1.4, 0, 6.283); ctx.fill()
-
-                    // Нос — в светлой зоне, ближе к кончику морды.
-                    ctx.beginPath(); ctx.arc(12, 17, 1.2, 0, 6.283); ctx.fill()
+                background: Rectangle {
+                    radius: Theme.radius - 3
+                    color: !option.active && option.hovered ? Theme.hover : "transparent"
+                    border.width: option.visualFocus ? 1 : 0
+                    border.color: option.active ? Theme.primaryText : Theme.textSub
                 }
+
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
             }
         }
     }
-
-    // reveal-анимация: когда unlocked флипается false→true, лиса «вспрыгивает»
-    // правее старого положения. Width трека уже плавно растёт благодаря Behavior.
-    Item {
-        id: sparkleAnchor
-        x: root.width - 12; y: root.height / 2
-        Repeater {
-            model: 6
-            delegate: Rectangle {
-                required property int index
-                width: 3; height: 3; radius: 1.5
-                color: "#FFC36B"
-                x: 0; y: 0
-                opacity: 0
-                property real ang: index * 60
-                ParallelAnimation {
-                    id: sparkAnim
-                    NumberAnimation { target: parent; property: "x"; from: 0; to: Math.cos(ang * Math.PI / 180) * 18; duration: 600; easing.type: Easing.OutCubic }
-                    NumberAnimation { target: parent; property: "y"; from: 0; to: Math.sin(ang * Math.PI / 180) * 18; duration: 600; easing.type: Easing.OutCubic }
-                    SequentialAnimation {
-                        NumberAnimation { target: parent; property: "opacity"; from: 0; to: 1; duration: 120 }
-                        NumberAnimation { target: parent; property: "opacity"; from: 1; to: 0; duration: 480 }
-                    }
-                }
-                Connections {
-                    target: root
-                    function onUnlockedChanged() { if (root.unlocked) sparkAnim.start() }
-                }
-            }
-        }
-    }
-
-    TapHandler { onTapped: root.cycle() }
-    HoverHandler { cursorShape: Qt.PointingHandCursor }
 }
